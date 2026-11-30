@@ -275,7 +275,7 @@ vi.mock('../scripts/settings', () => ({
       return {
         general: {
           maximizeOnOpen: false,
-          defaultDarkMode: 'default',
+          defaultDarkMode: 'original',
           rememberLastFilter: false,
           restorePreviousSession: mocks.restorePreviousSession(),
           defaultViewMode: 'continuous',

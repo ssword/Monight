@@ -98,7 +98,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], null),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -142,7 +142,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], activePath),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -215,7 +215,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], activePath),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -255,7 +255,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], null),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -291,7 +291,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -357,7 +357,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -434,7 +434,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -475,7 +475,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], null),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -527,7 +527,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -598,7 +598,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' },
         viewMode: 'single',
       }),
@@ -670,7 +670,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], null),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -685,7 +685,7 @@ describe('Document workspace adapter', () => {
           title: 'one.pdf',
           readingPosition: { page: 1, location: 0 },
           visualState: {
-            filterSettings: PRESETS.default,
+            filterSettings: PRESETS.slate,
             zoomIntent: { kind: 'manual', scale: 1 },
             viewMode: 'single',
           },
@@ -695,7 +695,7 @@ describe('Document workspace adapter', () => {
           title: 'two.pdf',
           readingPosition: { page: 2, location: 0 },
           visualState: {
-            filterSettings: PRESETS.default,
+            filterSettings: PRESETS.slate,
             zoomIntent: { kind: 'fit-width' },
             viewMode: 'continuous',
           },
@@ -764,7 +764,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => current,
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -811,7 +811,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([savedDocument], '/docs/saved.pdf'),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -832,7 +832,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], null),
       isDocumentOpen: () => true,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -865,7 +865,7 @@ describe('Document workspace adapter', () => {
     let dirty = true;
     const initialSession = { schemaVersion: 3 as const, activeDocumentPath: null, documents: [] };
     const visualState = {
-      filterSettings: PRESETS.default,
+      filterSettings: PRESETS.slate,
       zoomIntent: { kind: 'fit-width' as const },
       viewMode: 'spread' as const,
     };
@@ -966,7 +966,7 @@ describe('Document workspace adapter', () => {
     const loaded: number[] = [];
     const initialSession = { schemaVersion: 3 as const, activeDocumentPath: null, documents: [] };
     const visualState = {
-      filterSettings: PRESETS.default,
+      filterSettings: PRESETS.slate,
       zoomIntent: { kind: 'fit-width' as const },
       viewMode: 'spread' as const,
     };
@@ -1063,7 +1063,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (filePath) => reader?.isDocumentOpen(filePath) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -1214,7 +1214,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => snapshot([], null),
       isDocumentOpen: () => false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -1259,7 +1259,7 @@ describe('Document workspace adapter', () => {
       title: 'saved.pdf',
       readingPosition: { page: 6, location: 0.25 },
       visualState: {
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'fit-width' as const },
         viewMode: 'continuous' as const,
       },
@@ -1277,7 +1277,7 @@ describe('Document workspace adapter', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (filePath) => reader?.isDocumentOpen(filePath) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),

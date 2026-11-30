@@ -259,7 +259,7 @@ async function mountHighlightsAndNotes(surface: DocumentSurface) {
       filePath,
       pageCount: surface.rendering.getState().totalPages,
       currentPage: surface.rendering.getState().currentPage,
-      filterSettings: PRESETS.default,
+      filterSettings: PRESETS.slate,
       query,
     }),
     dispatchReaderAction: async (action) => {

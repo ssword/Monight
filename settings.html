@@ -564,13 +564,13 @@
             <div class="setting-group">
                 <div class="setting-item">
                     <div class="setting-label">
-                        <h3>Default Dark Mode</h3>
-                        <p>Select the default dark mode preset for new PDFs</p>
+                        <h3 id="defaultAppearanceLabel">Default Appearance</h3>
+                        <p>Choose the appearance preset for new PDFs</p>
                     </div>
                     <div class="setting-control">
-                        <select id="defaultDarkMode">
-                            <option value="default">Default</option>
+                        <select id="defaultDarkMode" aria-labelledby="defaultAppearanceLabel">
                             <option value="original">Original (No Filter)</option>
+                            <option value="slate">Slate</option>
                             <option value="redeye">Redeye</option>
                             <option value="sepia">Sepia</option>
                         </select>
