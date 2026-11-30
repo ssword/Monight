@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  create-release:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Verify tag matches application version
+        run: |
+          node -e 'const { version } = require("./package.json"); const expected = "v" + version; if (process.env.GITHUB_REF_NAME !== expected) { console.error("Expected tag " + expected + ", received " + process.env.GITHUB_REF_NAME); process.exit(1); }'
+
+      - name: Create draft GitHub release
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+            -f tag_name="${GITHUB_REF_NAME}" \
+            -f name="Monight ${GITHUB_REF_NAME}" \
+            -F draft=true \
+            -F generate_release_notes=true \
+            --jq .id)
+          echo "release_id=${release_id}" >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Package ${{ matrix.platform }}
+    needs: create-release
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-15
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            build_args: --bundles dmg --target universal-apple-darwin
+          - platform: windows
+            os: windows-latest
+            rust_targets: ""
+            build_args: --bundles nsis,msi
+          - platform: linux
+            # Pinned: an older glibc baseline keeps the Linux bundles runnable on more distributions.
+            os: ubuntu-24.04
+            rust_targets: ""
+            build_args: --bundles deb,rpm,appimage
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Set up Rust and Tauri system dependencies
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Install RPM packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install --no-install-recommends --yes rpm
+
+      - name: Build and upload bundles to the draft release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_SIGNING_IDENTITY: "-"
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          uploadUpdaterJson: false
+          args: ${{ matrix.build_args }}
+
+  publish-release:
+    name: Publish release
+    needs: [create-release, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false

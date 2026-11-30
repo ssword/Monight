@@ -81,20 +81,25 @@ npm run tauri:dev
 npm run tauri:build
 ```
 
-### Release for macOS
+### Release
 
 After the release commit is on `master`, push a semantic version tag that matches the version in
-`package.json` to build a universal DMG for Apple Silicon and Intel Macs and publish it on GitHub
-Releases:
+`package.json`:
 
 ```bash
 git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-The workflow uses ad hoc code signing and does not require Apple credentials. Users may need to
-approve the app in macOS Privacy & Security. Configure Apple Developer ID signing and notarization
-before distributing the app to a broad audience.
+The `Release` workflow creates a draft GitHub Release, builds the macOS universal DMG (Apple
+Silicon and Intel), Windows installers (`.exe` and `.msi`), and Linux packages (`.deb`, `.rpm`, and
+`.AppImage`), and uploads them to it. The release is published only after every platform succeeds;
+if one fails, it stays a draft so the failed job can be re-run.
+
+Builds are not code-signed. macOS uses ad hoc signing, so users may need to approve the app in
+macOS Privacy & Security, and Windows may show a SmartScreen warning. Configure Apple Developer ID
+signing with notarization, and Windows code signing, before distributing the app to a broad
+audience.
 
 ### Web Preview (UI only)
 ```bash
