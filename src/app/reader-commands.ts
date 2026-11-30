@@ -23,7 +23,7 @@ import {
   type ReaderAction,
   readerAction,
 } from '../reader/reader-actions';
-import { menuAccelerator } from '../scripts/accelerators';
+import { MAC_FULLSCREEN_SHORTCUT, menuAccelerator } from '../scripts/accelerators';
 import {
   APPEARANCE_PRESETS,
   type AppearancePresetId,
@@ -44,7 +44,7 @@ import { tabBarShown } from './tab-bar';
 export const READER_ACTION_COMMANDS = {
   zoomIn: () => readerAction.zoomIn(),
   zoomOut: () => readerAction.zoomOut(),
-  actualSize: () => readerAction.actualSize(),
+  actualSize: () => readerAction.setZoomIntent({ kind: 'actual-size' }),
   zoomToFit: () => readerAction.setZoomIntent({ kind: 'fit-page' }),
   zoomToWidth: () => readerAction.setZoomIntent({ kind: 'fit-width' }),
   previousPage: (): ReaderAction => ({ type: 'goToPreviousPage' }),
@@ -571,7 +571,11 @@ function commandAccelerators(
     const commandId = action === 'readerCommand' ? data : LEGACY_KEYBIND_COMMANDS[action];
     if (!commandId || accelerators.has(commandId)) continue;
     const show = PAGE_STEP_COMMANDS.has(commandId) ? pageStepAccelerator : menuAccelerator;
-    const accelerator = binds.map(show).find((candidate) => candidate !== null);
+    const accelerator = binds
+      .map((bind) =>
+        commandId === 'view.full-screen' && bind === MAC_FULLSCREEN_SHORTCUT ? bind : show(bind),
+      )
+      .find((candidate) => candidate !== null);
     if (accelerator) accelerators.set(commandId, accelerator);
   }
   return accelerators;

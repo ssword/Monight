@@ -31,6 +31,15 @@ const withTabShortcuts = (settings: MoonightSettings): MoonightSettings => {
 };
 
 describe('KeybindManager', () => {
+  it('keeps plain F distinct from the native Globe+F chord', () => {
+    const manager = new KeybindManager(true);
+    manager.loadFromSettings(defaultSettings('mac'));
+
+    expect(manager.matchEvent(keyboardEvent('f', { metaKey: false }))).toBeNull();
+    expect(manager.findConflict('F')).toBeNull();
+    expect(manager.findConflict('Globe+F')).toBe('Fullscreen');
+  });
+
   it('binds Switch to Tab N only when the reader configures it, routing its own position', async () => {
     const manager = new KeybindManager(true);
     const switchToTab = vi.fn();
