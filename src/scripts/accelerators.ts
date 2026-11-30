@@ -1,6 +1,8 @@
 // Accelerator strings ("CmdOrCtrl+Shift+T", "Ctrl+Cmd+F", "F11") as stored in
 // keybind settings and understood by the native menu.
 
+export const MAC_FULLSCREEN_SHORTCUT = 'Globe+F';
+
 /** The keys and modifiers an accelerator stands for on one platform. */
 export interface ParsedKeybind {
   key: string;
@@ -8,6 +10,8 @@ export interface ParsedKeybind {
   meta: boolean;
   shift: boolean;
   alt: boolean;
+  /** The native macOS fullscreen modifier. WebView key events do not handle it. */
+  globe?: true;
 }
 
 export function parseAccelerator(accel: string, isMac: boolean): ParsedKeybind {
@@ -29,6 +33,9 @@ export function parseAccelerator(accel: string, isMac: boolean): ParsedKeybind {
       case 'cmd':
       case 'command':
         result.meta = true;
+        break;
+      case 'globe':
+        result.globe = true;
         break;
       case 'shift':
         result.shift = true;
@@ -57,7 +64,8 @@ export function keybindsMatch(a: ParsedKeybind, b: ParsedKeybind): boolean {
     a.ctrl === b.ctrl &&
     a.meta === b.meta &&
     a.shift === b.shift &&
-    a.alt === b.alt
+    a.alt === b.alt &&
+    a.globe === b.globe
   );
 }
 
@@ -137,7 +145,8 @@ const FUNCTION_KEY = /^f(?:[1-9]|1[0-9]|2[0-4])$/;
  * the native menu would take it from them on some platforms.
  */
 export function menuAccelerator(bind: string): string | null {
-  const { key, ctrl, meta, alt } = parseAccelerator(bind, false);
+  const { key, ctrl, meta, alt, globe } = parseAccelerator(bind, false);
+  if (globe) return null;
   if (FUNCTION_KEY.test(key)) return bind;
   if (!(ctrl || meta || alt)) return null;
   return MENU_CHARACTER_KEYS.test(key) || MENU_NAMED_KEYS.has(key) ? bind : null;

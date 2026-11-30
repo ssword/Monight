@@ -30,6 +30,7 @@ export type RestorableReadingPosition = ReadingPosition | LegacyReadingPosition;
 
 export type ZoomIntent =
   | { readonly kind: 'manual'; readonly scale: number }
+  | { readonly kind: 'actual-size' }
   | { readonly kind: 'fit-width' }
   | { readonly kind: 'fit-page' };
 

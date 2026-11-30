@@ -28,7 +28,7 @@ renders the pages and annotations underneath (see [ADR 0003](docs/adr/0003-previ
 - Night-reading Appearance presets (Default, Original, Redeye, Sepia, Custom sliders) that filter the
   page only; the chrome follows the system light or dark appearance
 - In-window tabs for several Documents, hidden while only one is open
-- Slideshow (`Shift+Cmd+F`) and Full Screen
+- Slideshow (`Shift+Cmd+F`) and Full Screen (`Globe+F` on macOS, `F11` on Windows and Linux)
 - Exact page and scroll-position restoration, and Recent Documents on the launch screen
 - Password prompts for encrypted PDFs; protected and signed PDFs stay read-only with an explanation
 

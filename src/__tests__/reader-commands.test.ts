@@ -96,7 +96,7 @@ describe('Reader Commands', () => {
   it.each([
     ['view.zoom.in', { type: 'zoomIn' }],
     ['view.zoom.out', { type: 'zoomOut' }],
-    ['view.zoom.actual-size', { type: 'setZoomIntent', zoomIntent: { kind: 'manual', scale: 1 } }],
+    ['view.zoom.actual-size', { type: 'setZoomIntent', zoomIntent: { kind: 'actual-size' } }],
     ['view.zoom.fit', { type: 'setZoomIntent', zoomIntent: { kind: 'fit-page' } }],
     ['view.zoom.width', { type: 'setZoomIntent', zoomIntent: { kind: 'fit-width' } }],
     ['view.mode.continuous', { type: 'setViewMode', viewMode: 'continuous' }],
@@ -570,6 +570,14 @@ describe('native menu state', () => {
     );
   });
 
+  it('passes the macOS Globe+F default to the native fullscreen menu item', () => {
+    const keybinds = defaultSettings('mac').keybinds;
+    keybinds.Find.binds = ['Globe+F'];
+    const states = readerCommandStates(input({ keybinds }));
+
+    expect(stateOf(states, 'view.full-screen')?.accelerator).toBe('Globe+F');
+  });
+
   it('shows each command’s effective shortcut as its menu accelerator', () => {
     const keybinds = defaultSettings('mac').keybinds;
     keybinds.Fullscreen.binds = ['Ctrl+Alt+Enter'];
@@ -590,7 +598,7 @@ describe('native menu state', () => {
       'view.sidebar.bookmarks': 'CmdOrCtrl+Alt+5',
       'view.zoom.actual-size': 'CmdOrCtrl+0',
       'view.zoom.fit': 'CmdOrCtrl+9',
-      'view.zoom.width': 'CmdOrCtrl+Shift+W',
+      'view.zoom.width': 'Cmd+8',
       'view.zoom.in': 'CmdOrCtrl+=',
       'view.zoom.out': 'CmdOrCtrl+-',
       'view.markup-toolbar': 'CmdOrCtrl+Shift+A',

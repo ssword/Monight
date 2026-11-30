@@ -334,7 +334,7 @@ describe('Preview shortcut defaults', () => {
       ViewTwoPages: ['CmdOrCtrl+3'],
       ResetZoom: ['CmdOrCtrl+0'],
       FitToPage: ['CmdOrCtrl+9'],
-      FitToWidth: ['CmdOrCtrl+Shift+W'],
+      FitToWidth: ['Cmd+8'],
       SidebarHidden: ['CmdOrCtrl+Alt+1'],
       SidebarThumbnails: ['CmdOrCtrl+Alt+2'],
       SidebarTableOfContents: ['CmdOrCtrl+Alt+3'],
@@ -342,7 +342,7 @@ describe('Preview shortcut defaults', () => {
       MarkupToolbar: ['CmdOrCtrl+Shift+A'],
       GoToPage: ['CmdOrCtrl+Alt+G'],
       PresentationMode: ['CmdOrCtrl+Shift+F'],
-      Fullscreen: ['Ctrl+Cmd+F'],
+      Fullscreen: ['Globe+F'],
       NextTab: ['Ctrl+Tab', 'Cmd+Shift+]'],
       PreviousTab: ['Ctrl+Shift+Tab', 'Cmd+Shift+['],
     });
@@ -361,6 +361,7 @@ describe('Preview shortcut defaults', () => {
     expect(bindsOf(settings.keybinds)).toMatchObject({
       ViewSinglePage: ['CmdOrCtrl+2'],
       SidebarThumbnails: ['CmdOrCtrl+Alt+2'],
+      FitToWidth: ['CmdOrCtrl+Shift+W'],
       Fullscreen: ['F11'],
       NextTab: ['Ctrl+Tab', 'Ctrl+PageDown'],
       PreviousTab: ['Ctrl+Shift+Tab', 'Ctrl+PageUp'],
@@ -413,15 +414,60 @@ describe('Preview shortcut defaults', () => {
     expect(bindsOf(settings.keybinds)).toMatchObject({
       OpenFile: ['CmdOrCtrl+O'],
       FitToPage: ['CmdOrCtrl+9'],
+      FitToWidth: ['Cmd+8'],
+      SwitchToTab8: [],
       ViewContinuous: ['CmdOrCtrl+1'],
       SidebarThumbnails: ['CmdOrCtrl+Alt+2'],
-      Fullscreen: ['Ctrl+Cmd+F'],
+      Fullscreen: ['Globe+F'],
       PresentationMode: ['CmdOrCtrl+Shift+F'],
       NextTab: ['Ctrl+Tab', 'Cmd+Shift+]'],
       SwitchToTab1: [],
       SwitchToTab9: [],
     });
     expect(settings.keybinds.FitToPage.displayName).toBe('Zoom to Fit');
+  });
+
+  it.each<{ changes: Record<string, string[]>; expectedWidth: string[] }>([
+    { changes: {}, expectedWidth: ['Cmd+8'] },
+    { changes: { SwitchToTab8: ['CmdOrCtrl+8'] }, expectedWidth: ['CmdOrCtrl+Shift+W'] },
+    { changes: { Find: ['CmdOrCtrl+8'] }, expectedWidth: ['CmdOrCtrl+Shift+W'] },
+    { changes: { Find: ['Cmd+8', 'Shift+Cmd+W'] }, expectedWidth: [] },
+    { changes: { FitToWidth: ['Alt+W'], SwitchToTab8: ['CmdOrCtrl+8'] }, expectedWidth: ['Alt+W'] },
+    { changes: { FitToWidth: [] }, expectedWidth: [] },
+  ])('upgrades macOS Zoom to Width from revision 7 with %j', async ({ changes, expectedWidth }) => {
+    store.reset({
+      storageSchemaVersion: SETTINGS_SCHEMA_VERSION,
+      keybindDefaultsVersion: 7,
+      keybinds: storedBeforePreview({ SwitchToTab8: [], ...changes }),
+    });
+
+    const main = await new SettingsManager('main', { platform: 'mac' }).load();
+    const settings = await new SettingsManager('settings', { platform: 'mac' }).load();
+
+    for (const { keybinds } of [main, settings]) {
+      expect(keybinds.FitToWidth.binds).toEqual(expectedWidth);
+      for (const [id, binds] of Object.entries(changes)) {
+        expect(keybinds[id].binds).toEqual(binds);
+      }
+    }
+  });
+
+  it.each([
+    { previous: ['Cmd+Control+F'], expected: ['Globe+F'] },
+    { previous: ['Ctrl+Alt+Enter'], expected: ['Ctrl+Alt+Enter'] },
+    { previous: [], expected: [] },
+  ])('upgrades the macOS fullscreen binding from $previous to $expected', async ({
+    previous,
+    expected,
+  }) => {
+    store.reset({
+      storageSchemaVersion: SETTINGS_SCHEMA_VERSION,
+      keybindDefaultsVersion: 8,
+      keybinds: storedBeforePreview({ Fullscreen: previous }),
+    });
+
+    const settings = await new SettingsManager('main', { platform: 'mac' }).load();
+    expect(settings.keybinds.Fullscreen.binds).toEqual(expected);
   });
 
   it('keeps every shortcut the reader rebound across the upgrade', async () => {

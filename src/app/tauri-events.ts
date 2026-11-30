@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { debugLog } from '../lib/debug-log';
-import type { DocumentIntake } from '../reader/document-intake';
+import type { DocumentIntake, OpenDocumentsOptions } from '../reader/document-intake';
 import type { DispatchReaderAction } from '../reader/reader-actions';
 import { showToast } from './dialogs';
 import { intakeFiles, reportDocumentIntakeOutcomes } from './file-actions';
@@ -14,6 +14,12 @@ export interface ExternalOpenPayload {
   files: string[];
   page: number | null;
   source: ExternalOpenSource;
+}
+
+export function externalOpenOptions({
+  page,
+}: ExternalOpenPayload): Pick<OpenDocumentsOptions, 'page'> {
+  return page !== null && page > 0 ? { page } : {};
 }
 
 interface TauriListenerContext {
@@ -51,12 +57,12 @@ export async function setupTauriListeners({
     debugLog('External Document request:', payload);
     if (!intake) return;
 
-    const { files, page } = payload;
+    const { files } = payload;
 
     try {
       const result = await intakeFiles(files, {
         intake,
-        ...(page && page > 0 ? { page } : {}),
+        ...externalOpenOptions(payload),
       });
       reportDocumentIntakeOutcomes(result, (message) => showToast(message, 'error'));
 

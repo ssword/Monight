@@ -50,7 +50,11 @@ import { createReaderSidebar, type ReaderSidebar } from './app/reader-sidebar';
 import { createRotateButton, type RotateButton } from './app/rotate-button';
 import { NO_ITEM_STEPPING } from './app/sidebar-item-stepping';
 import { restoreReadingSessionAtStartup } from './app/startup-restoration';
-import { type ExternalOpenPayload, setupTauriListeners } from './app/tauri-events';
+import {
+  type ExternalOpenPayload,
+  externalOpenOptions,
+  setupTauriListeners,
+} from './app/tauri-events';
 import {
   applyToolbarVisibility,
   applyWindowChrome,
@@ -490,9 +494,9 @@ const restoreStartupReadingSession = async (
   const result = await restoreReadingSessionAtStartup({
     intake: startupDocumentIntake,
     session,
-    explicitRequests: payloads.map(({ files, page }) => ({
-      paths: files,
-      ...(page !== null && page > 0 ? { page } : {}),
+    explicitRequests: payloads.map((payload) => ({
+      paths: payload.files,
+      ...externalOpenOptions(payload),
     })),
     onForegroundReady: async () => {
       if (applicationShutdown?.isShutdownRequested()) return;
@@ -753,11 +757,25 @@ export async function initializeApplication(modules: ApplicationModules): Promis
 
     const defaultVisualState = () => ({
       filterSettings: getInitialFilterSettings(),
-      zoomIntent: { kind: 'manual' as const, scale: 1 },
+      zoomIntent: { kind: 'actual-size' as const },
       viewMode: getInitialViewMode(),
     });
     const initialReadingSession = restoredReadingSession ?? EMPTY_READING_SESSION;
+    const displayChanges = new EventTarget();
+    let displayChangeTimer: ReturnType<typeof setTimeout> | undefined;
+    // A drag can deliver many move/resize events before the window settles.
+    const scheduleDisplayChange = () => {
+      clearTimeout(displayChangeTimer);
+      displayChangeTimer = setTimeout(() => displayChanges.dispatchEvent(new Event('change')), 100);
+    };
     const createSurface = modules.createDocumentSurface({
+      actualSizeDisplay: {
+        readZoom: () => invoke<number | null>('actual_size_zoom'),
+        onChange(listener) {
+          displayChanges.addEventListener('change', listener);
+          return () => displayChanges.removeEventListener('change', listener);
+        },
+      },
       requestPassword: requestPdfPassword,
       getAnnotationDisplayName: () =>
         currentSettings?.general.annotationDisplayName ?? DEFAULT_ANNOTATION_DISPLAY_NAME,
@@ -855,11 +873,14 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     });
     readerActions.observe((snapshot) => {
       documentWorkspace?.project(snapshot);
-      if (snapshot.documents.length === 0) magnifier?.hide();
+      const hasDocument = snapshot.documents.length > 0;
+      if (!hasDocument) {
+        magnifier?.hide();
+        showSplash();
+      }
       updateUI(snapshot, documentWorkspace?.activeRenderingState() ?? null);
       refreshReaderControls();
       showActiveAppearance(snapshot);
-      const hasDocument = snapshot.documents.length > 0;
       showTabBar(snapshot.documents.length);
       void updatePrintMenuState(hasDocument);
       syncReaderMenu();
@@ -1044,7 +1065,12 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     };
     await currentWindow.onResized(() => {
       void refreshWindowFullScreen();
+      if (isMac) scheduleDisplayChange();
     });
+    if (isMac) {
+      await currentWindow.onMoved(scheduleDisplayChange);
+      await currentWindow.onScaleChanged(scheduleDisplayChange);
+    }
     await readerMenu.install();
     // Edit ▸ Undo and Redo also apply to a focused text field's own typing.
     document.addEventListener('focusin', syncReaderMenu);

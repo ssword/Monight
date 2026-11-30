@@ -125,6 +125,7 @@ export class KeybindManager {
       for (const kb of keybinds) {
         const shiftMatches = kb.shift === e.shiftKey || (kb.key === '+' && !kb.shift && e.shiftKey);
         if (
+          !kb.globe &&
           kb.key === eventKey &&
           kb.ctrl === e.ctrlKey &&
           kb.meta === e.metaKey &&
