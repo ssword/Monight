@@ -7,6 +7,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { navigationPdf } from '../__fixtures__/navigation-pdf';
+import type { ExternalOpenPayload } from '../app/tauri-events';
 
 interface Invocation {
   readonly cmd: string;
@@ -22,6 +23,8 @@ declare global {
       readonly errorToasts: string[];
       /** The paths the next Open dialog returns. */
       chooseFiles(paths: readonly string[]): void;
+      openFromFinder(path: string): Promise<void>;
+      dropPdf(path: string): Promise<void>;
       /** Adds a PDF to the mock native filesystem. */
       addFile(path: string, bytes: number[]): void;
       /** The current display's Actual Size zoom in the native substitute. */
@@ -49,6 +52,11 @@ const invocations: Invocation[] = [];
 const menuItems = new Map<string, Record<string, unknown>>();
 const errorToasts: string[] = [];
 let chosenFiles: string[] = [];
+const params = new URLSearchParams(location.search);
+const startupPath = params.get('finderOpen');
+const externalOpenPayloads: ExternalOpenPayload[] = startupPath
+  ? [{ files: [startupPath], page: null, source: 'operatingSystem' }]
+  : [];
 let displayActualSizeZoom: number | null = 1.5;
 
 const bytesOf = (value: unknown): number[] =>
@@ -68,7 +76,11 @@ function handleStore(command: string, args: Record<string, unknown>): unknown {
       if (rid === undefined) {
         rid = storePaths.size + 1;
         storePaths.set(path, rid);
-        stores.set(rid, new Map());
+        const entries = new Map<string, unknown>();
+        if (path === 'settings.json' && params.get('restoreSession') === 'off') {
+          entries.set('general', { restorePreviousSession: false });
+        }
+        stores.set(rid, entries);
       }
       return rid;
     }
@@ -128,7 +140,7 @@ function handleCommand(cmd: string, rawArgs: unknown): unknown {
     case 'take_application_quit_request':
       return false;
     case 'take_external_open_payloads':
-      return [];
+      return externalOpenPayloads.splice(0);
     case 'open_pdf_dialog': {
       const paths = chosenFiles;
       chosenFiles = [];
@@ -199,6 +211,13 @@ async function mountReader(): Promise<void> {
     errorToasts,
     chooseFiles(paths) {
       chosenFiles = [...paths];
+    },
+    openFromFinder(path) {
+      externalOpenPayloads.push({ files: [path], page: null, source: 'operatingSystem' });
+      return emit('external-open-files-available');
+    },
+    dropPdf(path) {
+      return emit('tauri://drag-drop', { paths: [path], position: { x: 100, y: 100 } });
     },
     addFile(path, bytes) {
       files.set(path, Uint8Array.from(bytes));

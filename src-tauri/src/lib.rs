@@ -189,11 +189,13 @@ where
     payload_from_requested_paths(files, page, ExternalOpenSource::CommandLine)
 }
 
-fn authorize_dropped_paths<I>(document_intake: &document_intake::DocumentIntake, paths: I)
-where
-    I: IntoIterator<Item = PathBuf>,
-{
-    document_intake.authorize(paths);
+fn authorize_window_drop(
+    document_intake: &document_intake::DocumentIntake,
+    event: &tauri::WindowEvent,
+) {
+    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+        document_intake.authorize(paths.iter().cloned());
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", test))]
@@ -349,10 +351,11 @@ pub fn run() {
             take_application_quit_request,
             complete_frontend_lifecycle_registration,
         ])
-        .on_webview_event(|webview, event| {
-            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
-                let document_intake = webview.state::<document_intake::DocumentIntake>();
-                authorize_dropped_paths(document_intake.inner(), paths.clone());
+        .on_window_event(|window, event| {
+            // Tauri routes drops on a window's built-in webview as WindowEvents.
+            if window.label() == "main" {
+                let document_intake = window.state::<document_intake::DocumentIntake>();
+                authorize_window_drop(document_intake.inner(), event);
             }
         })
         .setup(|app| {
@@ -632,13 +635,31 @@ mod tests {
     }
 
     #[test]
-    fn drag_and_drop_authorizes_only_the_dropped_document() {
+    fn main_window_drop_authorizes_only_the_dropped_document() {
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.pdf");
         let denied = copied_pdf_fixture("drag-denied.pdf");
         let document_intake = document_intake::DocumentIntake::default();
 
-        authorize_dropped_paths(&document_intake, [fixture.clone()]);
+        let position = tauri::PhysicalPosition::new(0.0, 0.0);
+        authorize_window_drop(
+            &document_intake,
+            &tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Enter {
+                paths: vec![fixture.clone(), denied.clone()],
+                position,
+            }),
+        );
+        assert!(
+            commands::read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake)
+                .is_err()
+        );
+        authorize_window_drop(
+            &document_intake,
+            &tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+                paths: vec![fixture.clone()],
+                position,
+            }),
+        );
 
         assert!(
             commands::read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake)

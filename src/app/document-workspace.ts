@@ -729,7 +729,7 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
       await notifyDocumentOpened(filePath, documentState.title);
     },
     async open(request: DocumentRuntimeOpenRequest) {
-      const { document, bytes, initialPage, restoredDocument, signal } = request;
+      const { document, bytes, initialPage, initialZoomIntent, restoredDocument, signal } = request;
       const identity = { filePath: document.canonicalPath, title: document.title };
       const surfaceId = crypto.randomUUID();
       const callbacks = createCallbacks(identity, surfaceId);
@@ -753,18 +753,22 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
       presented.set(document.canonicalPath, presentSurface(surface, identity, surfaceId));
       surface.rendering.setVisible(false);
 
+      const visualState = restoredDocument?.visualState ?? {
+        ...options.defaultVisualState(),
+        ...(initialZoomIntent ? { zoomIntent: initialZoomIntent } : {}),
+      };
       const initialDocument: ReadingSessionDocument = restoredDocument
         ? {
             ...restoredDocument,
             filePath: document.canonicalPath,
             title: document.title,
-            visualState: restoredDocument.visualState ?? options.defaultVisualState(),
+            visualState,
           }
         : {
             filePath: document.canonicalPath,
             title: document.title,
             readingPosition: { page: initialPage ?? 1, location: 0 },
-            visualState: options.defaultVisualState(),
+            visualState,
           };
       try {
         await awaitAbortableWork(projectDocumentState(surface.rendering, initialDocument), {

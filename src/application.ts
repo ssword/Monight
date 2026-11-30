@@ -50,7 +50,11 @@ import { createReaderSidebar, type ReaderSidebar } from './app/reader-sidebar';
 import { createRotateButton, type RotateButton } from './app/rotate-button';
 import { NO_ITEM_STEPPING } from './app/sidebar-item-stepping';
 import { restoreReadingSessionAtStartup } from './app/startup-restoration';
-import { type ExternalOpenPayload, setupTauriListeners } from './app/tauri-events';
+import {
+  type ExternalOpenPayload,
+  externalOpenOptions,
+  setupTauriListeners,
+} from './app/tauri-events';
 import {
   applyToolbarVisibility,
   applyWindowChrome,
@@ -490,9 +494,9 @@ const restoreStartupReadingSession = async (
   const result = await restoreReadingSessionAtStartup({
     intake: startupDocumentIntake,
     session,
-    explicitRequests: payloads.map(({ files, page }) => ({
-      paths: files,
-      ...(page !== null && page > 0 ? { page } : {}),
+    explicitRequests: payloads.map((payload) => ({
+      paths: payload.files,
+      ...externalOpenOptions(payload),
     })),
     onForegroundReady: async () => {
       if (applicationShutdown?.isShutdownRequested()) return;
