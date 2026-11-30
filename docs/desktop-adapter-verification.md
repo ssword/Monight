@@ -130,5 +130,13 @@ commit plus the local review fixes. Its executable SHA-256 was
   item in windowed mode and exactly one Exit Full Screen item in fullscreen mode.
   ⌃⌘F and the green window button entered fullscreen. The menu item exited it, and
   Slideshow remained separately available with a PDF open. The preferences domain had
-  no persisted fullscreen override. The input driver could not send the physical
-  Globe/Fn key, so Globe+F remains unverified.
+  no persisted fullscreen override. This build still used ⌃⌘F by default.
+
+### Globe+F follow-up
+
+On 2026-11-30, the local Monight Globe F QA build on macOS 27.2.1 (26B131) showed one
+native Full Screen item. Selecting it entered and exited fullscreen. Slideshow remained
+separate, and pressing plain F left the reader windowed. An AppKit test matched a
+synthetic Globe+F event to the native fullscreen action. The physical Globe key was
+not available to the test driver. The shortcut tests cover the macOS default upgrade,
+retention of customized and cleared bindings, and the F11 default on Windows and Linux.

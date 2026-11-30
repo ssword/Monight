@@ -33,7 +33,7 @@
 import type { ReaderCommandId } from '../app/reader-commands';
 import { isMacPlatform } from '../lib/platform';
 import { PAGE_ROTATION_VERIFIED } from '../lib/verification-gates';
-import { sameChord } from './accelerators';
+import { MAC_FULLSCREEN_SHORTCUT, sameChord } from './accelerators';
 
 export type KeybindPlatform = 'mac' | 'other';
 
@@ -278,6 +278,13 @@ export const KEYBIND_DEFAULTS_REVISIONS: readonly KeybindDefaultsRevision[] = [
     keepPreviousOnCollision: ['FitToWidth'],
     binds: {
       FitToWidth: { mac: ['Cmd+8'], other: ['CmdOrCtrl+Shift+W'] },
+    },
+  },
+  {
+    // The macOS View menu handles Globe+F through AppKit.
+    version: 9,
+    binds: {
+      Fullscreen: { mac: [MAC_FULLSCREEN_SHORTCUT], other: ['F11'] },
     },
   },
 ];

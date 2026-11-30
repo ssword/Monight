@@ -291,8 +291,10 @@ fn build_reader_menu(
     Ok(submenu)
 }
 
+const VIEW_MENU_TITLE: &str = "View";
+
 fn build_view_menu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
-    build_reader_menu(app, "View", VIEW_MENU)
+    build_reader_menu(app, VIEW_MENU_TITLE, VIEW_MENU)
 }
 
 fn build_go_menu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
@@ -351,6 +353,67 @@ fn app_menu_item(app: &AppHandle, id: &str) -> Option<MenuItemKind<Wry>> {
     find_menu_item(app.menu()?.items().ok()?, id)
 }
 
+#[cfg(target_os = "macos")]
+fn set_full_screen_accelerator(item: &MenuItem<Wry>, accelerator: Option<&str>) {
+    use objc2::{rc::Weak, runtime::AnyObject, runtime::Sel, sel, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags};
+    use objc2_foundation::{ns_string, NSString};
+    use std::cell::RefCell;
+
+    thread_local! {
+        // The View menu is built once. Save the action and target supplied by
+        // Tauri so changing or clearing the default can restore the same item.
+        static READER_ACTION: RefCell<Option<(Sel, Option<Weak<AnyObject>>)>> =
+            const { RefCell::new(None) };
+    }
+
+    let item = item.clone();
+    let app = item.app_handle().clone();
+    let accelerator = accelerator.map(str::to_owned);
+    let _ = app.run_on_main_thread(move || {
+        let Some(thread) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(native_item) = NSApplication::sharedApplication(thread)
+            .mainMenu()
+            .and_then(|menu| menu.itemWithTitle(&NSString::from_str(VIEW_MENU_TITLE)))
+            .and_then(|item| item.submenu())
+            .and_then(|menu| menu.itemWithTitle(&NSString::from_str(&item.text().ok()?)))
+        else {
+            return;
+        };
+
+        // AppKit accepts the Globe modifier on its fullscreen responder action.
+        // SAFETY: these selectors accept the menu item as sender and are used on
+        // the main thread. A nil target uses the AppKit responder chain.
+        unsafe {
+            let fullscreen = sel!(toggleFullScreen:);
+            if accelerator.as_deref() == Some("Globe+F") {
+                if let Some(action) = native_item.action().filter(|&action| action != fullscreen) {
+                    let target = native_item.target().as_deref().map(Weak::new);
+                    READER_ACTION.with(|original| original.replace(Some((action, target))));
+                }
+                item.set_accelerator(None::<&str>).ok();
+                native_item.setAction(Some(fullscreen));
+                native_item.setTarget(None);
+                native_item.setKeyEquivalent(ns_string!("f"));
+                native_item.setKeyEquivalentModifierMask(NSEventModifierFlags::Function);
+                return;
+            }
+
+            if let Some((action, target)) = READER_ACTION.with(RefCell::take) {
+                native_item.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
+                native_item.setAction(Some(action));
+                native_item.setTarget(target.and_then(|target| target.load()).as_deref());
+            }
+            item.set_accelerator(accelerator.as_deref()).ok();
+            if accelerator.is_none() {
+                native_item.setKeyEquivalent(ns_string!(""));
+            }
+        }
+    });
+}
+
 fn apply_menu_item_state(item: &MenuItemKind<Wry>, state: &MenuItemState) {
     match item {
         MenuItemKind::MenuItem(item) => {
@@ -361,6 +424,11 @@ fn apply_menu_item_state(item: &MenuItemKind<Wry>, state: &MenuItemState) {
                 item.set_text(text).ok();
             }
             if let Some(accelerator) = &state.accelerator {
+                #[cfg(target_os = "macos")]
+                if state.id == "view.full-screen" {
+                    set_full_screen_accelerator(item, accelerator.as_deref());
+                    return;
+                }
                 item.set_accelerator(accelerator.as_deref()).ok();
             }
         }
