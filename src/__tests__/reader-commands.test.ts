@@ -570,6 +570,14 @@ describe('native menu state', () => {
     );
   });
 
+  it('passes the macOS Globe+F default to the native fullscreen menu item', () => {
+    const keybinds = defaultSettings('mac').keybinds;
+    keybinds.Find.binds = ['Globe+F'];
+    const states = readerCommandStates(input({ keybinds }));
+
+    expect(stateOf(states, 'view.full-screen')?.accelerator).toBe('Globe+F');
+  });
+
   it('shows each command’s effective shortcut as its menu accelerator', () => {
     const keybinds = defaultSettings('mac').keybinds;
     keybinds.Fullscreen.binds = ['Ctrl+Alt+Enter'];

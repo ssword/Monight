@@ -342,7 +342,7 @@ describe('Preview shortcut defaults', () => {
       MarkupToolbar: ['CmdOrCtrl+Shift+A'],
       GoToPage: ['CmdOrCtrl+Alt+G'],
       PresentationMode: ['CmdOrCtrl+Shift+F'],
-      Fullscreen: ['Ctrl+Cmd+F'],
+      Fullscreen: ['Globe+F'],
       NextTab: ['Ctrl+Tab', 'Cmd+Shift+]'],
       PreviousTab: ['Ctrl+Shift+Tab', 'Cmd+Shift+['],
     });
@@ -418,7 +418,7 @@ describe('Preview shortcut defaults', () => {
       SwitchToTab8: [],
       ViewContinuous: ['CmdOrCtrl+1'],
       SidebarThumbnails: ['CmdOrCtrl+Alt+2'],
-      Fullscreen: ['Ctrl+Cmd+F'],
+      Fullscreen: ['Globe+F'],
       PresentationMode: ['CmdOrCtrl+Shift+F'],
       NextTab: ['Ctrl+Tab', 'Cmd+Shift+]'],
       SwitchToTab1: [],
@@ -450,6 +450,24 @@ describe('Preview shortcut defaults', () => {
         expect(keybinds[id].binds).toEqual(binds);
       }
     }
+  });
+
+  it.each([
+    { previous: ['Cmd+Control+F'], expected: ['Globe+F'] },
+    { previous: ['Ctrl+Alt+Enter'], expected: ['Ctrl+Alt+Enter'] },
+    { previous: [], expected: [] },
+  ])('upgrades the macOS fullscreen binding from $previous to $expected', async ({
+    previous,
+    expected,
+  }) => {
+    store.reset({
+      storageSchemaVersion: SETTINGS_SCHEMA_VERSION,
+      keybindDefaultsVersion: 8,
+      keybinds: storedBeforePreview({ Fullscreen: previous }),
+    });
+
+    const settings = await new SettingsManager('main', { platform: 'mac' }).load();
+    expect(settings.keybinds.Fullscreen.binds).toEqual(expected);
   });
 
   it('keeps every shortcut the reader rebound across the upgrade', async () => {
