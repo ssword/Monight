@@ -757,7 +757,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
 
     const defaultVisualState = () => ({
       filterSettings: getInitialFilterSettings(),
-      zoomIntent: { kind: 'manual' as const, scale: 1 },
+      zoomIntent: { kind: 'actual-size' as const },
       viewMode: getInitialViewMode(),
     });
     const initialReadingSession = restoredReadingSession ?? EMPTY_READING_SESSION;

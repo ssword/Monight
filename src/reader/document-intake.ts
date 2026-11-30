@@ -1,6 +1,6 @@
 import { awaitAbortableWork } from '../lib/abortable-work';
 import type { DocumentMetadata, PdfSource } from './pdf-source';
-import type { PersistedReadingSession, ReadingSessionDocument, ZoomIntent } from './reader-actions';
+import type { PersistedReadingSession, ReadingSessionDocument } from './reader-actions';
 import type { DocumentPathReconciliation } from './reading-session';
 
 export type { DocumentMetadata, PdfSource } from './pdf-source';
@@ -19,7 +19,6 @@ export interface DocumentRuntimeOpenRequest {
   bytes: Uint8Array;
   activate: boolean;
   initialPage?: number;
-  initialZoomIntent?: ZoomIntent;
   notifyOpened?: boolean;
   restoredDocument?: ReadingSessionDocument;
   signal?: AbortSignal;
@@ -115,7 +114,6 @@ interface DocumentIntakeOptions {
 
 export interface OpenDocumentsOptions {
   readonly page?: number;
-  readonly initialZoomIntent?: ZoomIntent;
   readonly activate?: boolean;
 }
 
@@ -124,9 +122,9 @@ export interface RestoreReadingSessionOptions {
   readonly onForegroundReady?: (outcome: DocumentIntakeOutcome) => void | Promise<void>;
 }
 
-export interface StartupDocumentRequest
-  extends Pick<OpenDocumentsOptions, 'page' | 'initialZoomIntent'> {
+export interface StartupDocumentRequest {
   readonly paths: readonly string[];
+  readonly page?: number;
 }
 
 export interface DocumentIntake {
@@ -227,14 +225,12 @@ export function createDocumentIntake({
     {
       activate,
       initialPage,
-      initialZoomIntent,
       origin,
       restoredDocument,
       signal,
     }: {
       activate: boolean;
       initialPage?: number;
-      initialZoomIntent?: ZoomIntent;
       origin: DocumentIntakeOrigin;
       restoredDocument?: ReadingSessionDocument;
       signal?: AbortSignal;
@@ -257,7 +253,6 @@ export function createDocumentIntake({
               bytes,
               activate,
               ...(initialPage !== undefined ? { initialPage } : {}),
-              ...(initialZoomIntent ? { initialZoomIntent } : {}),
               notifyOpened,
               ...(restoredDocument ? { restoredDocument } : {}),
               ...(signal ? { signal } : {}),
@@ -347,7 +342,6 @@ export function createDocumentIntake({
           const { outcome } = await intakeDescribedDocument(requestedPath, document, {
             activate: activateDocument,
             ...(index === 0 && options.page !== undefined ? { initialPage: options.page } : {}),
-            ...(options.initialZoomIntent ? { initialZoomIntent: options.initialZoomIntent } : {}),
             origin: 'explicit',
             signal: cancellation.signal,
           });
@@ -405,7 +399,6 @@ export function createDocumentIntake({
       const explicitEntries = explicitRequests.flatMap((request) =>
         request.paths.map((requestedPath, index) => ({
           requestedPath,
-          initialZoomIntent: request.initialZoomIntent,
           ...(index === 0 && request.page !== undefined ? { initialPage: request.page } : {}),
         })),
       );
@@ -456,7 +449,6 @@ export function createDocumentIntake({
             {
               activate,
               ...(entry.initialPage !== undefined ? { initialPage: entry.initialPage } : {}),
-              ...(entry.initialZoomIntent ? { initialZoomIntent: entry.initialZoomIntent } : {}),
               origin: 'explicit',
               ...(restoredDocument ? { restoredDocument } : {}),
               signal: cancellation.signal,

@@ -16,11 +16,10 @@ export interface ExternalOpenPayload {
   source: ExternalOpenSource;
 }
 
-export function externalOpenOptions({ page, source }: ExternalOpenPayload): OpenDocumentsOptions {
-  return {
-    ...(page !== null && page > 0 ? { page } : {}),
-    ...(source === 'operatingSystem' ? { initialZoomIntent: { kind: 'actual-size' } } : {}),
-  };
+export function externalOpenOptions({
+  page,
+}: ExternalOpenPayload): Pick<OpenDocumentsOptions, 'page'> {
+  return page !== null && page > 0 ? { page } : {};
 }
 
 interface TauriListenerContext {
@@ -58,8 +57,10 @@ export async function setupTauriListeners({
     debugLog('External Document request:', payload);
     if (!intake) return;
 
+    const { files } = payload;
+
     try {
-      const result = await intakeFiles(payload.files, {
+      const result = await intakeFiles(files, {
         intake,
         ...externalOpenOptions(payload),
       });

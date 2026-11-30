@@ -5,12 +5,13 @@ import type {
   DocumentIntake,
   DocumentIntakeOutcome,
   DocumentIntakeResult,
-  OpenDocumentsOptions,
 } from '../reader/document-intake';
 import { showToast } from './dialogs';
 
-interface IntakeFilesOptions extends OpenDocumentsOptions {
+interface IntakeFilesOptions {
   intake: DocumentIntake;
+  page?: number;
+  activate?: boolean;
 }
 
 interface OpenFilesOptions extends IntakeFilesOptions {
@@ -24,10 +25,10 @@ interface EnsureViewingSizeOptions {
 
 export async function intakeFiles(
   filePaths: string[],
-  { intake, activate = true, ...options }: IntakeFilesOptions,
+  { intake, page, activate = true }: IntakeFilesOptions,
 ): Promise<DocumentIntakeResult> {
   return intake.open(filePaths, {
-    ...options,
+    ...(page !== undefined ? { page } : {}),
     activate,
   });
 }

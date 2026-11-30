@@ -8,6 +8,8 @@ import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { navigationPdf } from '../__fixtures__/navigation-pdf';
 import type { ExternalOpenPayload } from '../app/tauri-events';
+import { READING_SESSION_SCHEMA_VERSION } from '../reader/reader-actions';
+import { PRESETS } from '../scripts/filters';
 
 interface Invocation {
   readonly cmd: string;
@@ -77,8 +79,35 @@ function handleStore(command: string, args: Record<string, unknown>): unknown {
         rid = storePaths.size + 1;
         storePaths.set(path, rid);
         const entries = new Map<string, unknown>();
-        if (path === 'settings.json' && params.get('restoreSession') === 'off') {
+        const restoreSession = params.get('restoreSession');
+        if (path === 'settings.json' && restoreSession === 'off') {
           entries.set('general', { restorePreviousSession: false });
+        }
+        if (path === 'settings.json' && restoreSession) {
+          const filePath = '/smoke/moon.pdf';
+          const visualState = {
+            filterSettings: PRESETS.original,
+            viewMode: 'single',
+            zoomIntent: { kind: 'manual', scale: 0.8 },
+          };
+          entries.set('readingSession', {
+            schemaVersion: READING_SESSION_SCHEMA_VERSION,
+            activeDocumentPath: filePath,
+            documents: [
+              {
+                filePath,
+                title: 'moon.pdf',
+                readingPosition: { page: 1, location: 0 },
+                ...(restoreSession === 'noZoom' ? {} : { visualState }),
+              },
+            ],
+          });
+        }
+        if (path === 'recent-documents.json' && restoreSession === 'off') {
+          entries.set('recentDocuments', {
+            schemaVersion: 1,
+            documents: [{ filePath: '/smoke/sun.pdf', title: 'sun.pdf', openedAt: 1 }],
+          });
         }
         stores.set(rid, entries);
       }
