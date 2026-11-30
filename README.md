@@ -25,7 +25,7 @@ renders the pages and annotations underneath (see [ADR 0003](docs/adr/0003-previ
 - Undo and Redo, automatic saving, explicit Save and Save As, and Recovery Drafts for unsaved edits
 - Native View, Go, and Tools menus with Preview's shortcuts as defaults; every shortcut is
   customizable
-- Night-reading Appearance presets (Default, Original, Redeye, Sepia, Custom sliders) that filter the
+- Page Appearance presets (Original by default, Slate, Redeye, Sepia, Custom sliders) that filter the
   page only; the chrome follows the system light or dark appearance
 - In-window tabs for several Documents, hidden while only one is open
 - Slideshow (`Shift+Cmd+F`) and Full Screen (`Globe+F` on macOS, `F11` on Windows and Linux)

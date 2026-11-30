@@ -58,7 +58,7 @@ function documentWithOutline(
     filePath,
     pageCount: 3,
     currentPage: 1,
-    filterSettings: PRESETS.default,
+    filterSettings: PRESETS.slate,
     query: {
       filePath,
       generation,

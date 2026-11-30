@@ -66,8 +66,8 @@ describe('Appearance popover', () => {
     expect(popoverOpen()).toBe(true);
     expect(el('appearance-toggle').getAttribute('aria-expanded')).toBe('true');
     expect(presetButtons().map((button) => button.textContent)).toEqual([
-      'Default',
       'Original',
+      'Slate',
       'Redeye',
       'Sepia',
       'Custom',
