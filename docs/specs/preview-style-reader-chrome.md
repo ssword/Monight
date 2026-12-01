@@ -81,13 +81,13 @@ It applies on macOS, Windows, and Linux; only macOS gets the overlay title bar w
 
 ### Appearance
 
-43. As a night reader, I want an Appearance button in the toolbar opening a popover of filter presets (Default, Original, Redeye, Sepia, Custom), so that night reading is one click away.
-44. As a night reader, I want choosing Custom to expand the filter sliders inline in the popover, so that I can tune the filter while looking at the page.
-45. As a reader, I want the preset I choose to apply to the active Document only, so that each Document keeps its own Visual State.
-46. As a reader, I want newly opened Documents to keep today's preset inheritance behaviour, so that the redesign does not change how presets work.
-47. As a reader, I want the presets also available under View, so that I can reach them from the menu bar.
-48. As a reader, I want filters applied only to page content and never to the chrome, so that the controls stay legible.
-49. As a reader, I want the Settings window to keep shortcuts, the annotation display name, and other app-wide settings, so that the popover stays focused on reading.
+43. As a night reader, I want the toolbar Appearance popover to offer Original, Slate, Redeye, Sepia, and Custom in that order, so that I can switch between unfiltered pages and reading filters.
+44. As a night reader, I want choosing Custom to expand the filter sliders inline from the active Document's current values, so that I can tune the filter while looking at the page.
+45. As a reader, I want preset and slider changes to affect only the active Document and to be saved in its Visual State for Reading Session restoration, so that each Document keeps its own appearance.
+46. As a reader, I want each new Document to start with the last filter when Remember Last Filter is enabled and a value has been saved, or with my Default Appearance otherwise, so that new PDFs open with the appearance I expect.
+47. As a reader, I want the same Appearance choices under View ▸ Appearance, so that I can reach them from the menu bar.
+48. As a reader, I want appearance filters to affect the Document's pages and thumbnails while the chrome follows the OS light or dark appearance, so that controls stay legible.
+49. As a reader, I want the Settings window to keep Default Appearance and Remember Last Filter alongside other app-wide preferences such as shortcuts and the annotation display name, so that the popover stays focused on the active Document.
 
 ### Page Rotation
 
@@ -157,7 +157,10 @@ It applies on macOS, Windows, and Linux; only macOS gets the overlay title bar w
 - **Sidebar modes.** Thumbnails, Table of Contents (from Document Queries' outline), Highlights and Notes (text-markup and note Annotations from any author, grouped by page), plus a search-results mode that temporarily replaces the chosen mode.
 - **Thumbnails honour filters.** Thumbnails render with the active Document's filter settings.
 - **Markup tool gating.** A single list of verified annotation tools drives the markup toolbar, the Highlight dropdown, and Tools ▸ Annotate. Initially: Highlight (five colours) and Text note. Underline, Strikethrough, and Rotate are added only after passing round-trip verification.
-- **Appearance.** The preset strip leaves the toolbar. An Appearance popover and a View submenu dispatch the existing filter-setting action against the active Document; Custom expands the existing slider configurator inline. Preset inheritance for new Documents is unchanged.
+- **Appearance controls.** The toolbar popover and View ▸ Appearance share one ordered list. Named presets and slider edits dispatch the filter-setting Reader Action against the active Document. Choosing Custom opens the sliders with the current values. The popover may display Custom while the values still match a preset. This display state clears when the active Document changes, while the View checkmark is always derived from the filter values.
+- **Document appearance.** The Reading Session stores each Document's numeric filter values in its Visual State. Switching to an open Document, including reopening an already-open path, uses that Document's state. With Restore Previous Session enabled, a restored Document uses its saved Visual State. The interface identifies a named preset by an exact match across all filter values and uses Custom when no preset matches. Filters affect on-screen pages and thumbnails and are excluded from PDF saves and printing.
+- **Initial appearance.** A new Document, or a restored Document without saved Visual State, starts with a copy of the last committed filter values if Settings ▸ General ▸ Remember Last Filter is enabled and values are available. Custom values can be inherited this way. Otherwise it starts with Settings ▸ Appearance ▸ Default Appearance, which offers Original, Slate, Redeye, and Sepia. The fallback is Original (no filter) when the configured preset is missing or unrecognised. These preferences determine the initial values. Each open Document then retains its own filter values.
+- **Factory default and upgrade.** Fresh settings and Reset to Defaults set Default Appearance to Original and enable Remember Last Filter. Reset retains previously stored last-filter values, so they still take precedence for new Documents when available. A saved Default preference (legacy ID `default`) is read as Slate (`slate`), with the same cool blue-grey filter values. Existing numeric last-filter and Document values remain valid and match Slate if they match the former Default exactly.
 - **Native menus.** The native menu builder grows View, Go, and Tools menus following Preview's structure for the features in scope. Each item emits a menu event that maps to a Reader Action or chrome-preference change. Items reflect enabled state (for example Back/Forward, and editing commands on protected Documents).
 - **Shortcut defaults.** New defaults: ⌘1/⌘2/⌘3 view modes, ⌘0 Actual Size, ⌘9 Zoom to Fit, ⌘⇧W Zoom to Width, ⌥⌘1–4 sidebar modes, ⇧⌘A markup toolbar, ⌘L/⌘R rotate, ⌥⌘G Go to Page, ⌘[/⌘] Back/Forward, ⇧⌘F Slideshow, ⌃⌘F (macOS) / F11 (others) Full Screen, ⌃Tab/⌃⇧Tab tab switching (plus ⌘⇧[/⌘⇧] on macOS). "Switch to Tab N" stays as an action with no default. A settings migration applies new defaults only to actions the reader has not rebound, and drops a new default that collides with a reader's binding.
 - **Platform chrome.** macOS uses an overlay title bar with traffic lights inset over the sidebar; Windows and Linux keep a conventional title bar with the same toolbar below.
@@ -181,6 +184,7 @@ It applies on macOS, Windows, and Linux; only macOS gets the overlay title bar w
 - **Seam 2: input adapters.** Like the existing reader input-action tests, each toolbar control, sidebar entry, popover, and menu event dispatches the expected typed Reader Action. The same seam also covers:
   - DOM tests for chrome preferences: persistence of sidebar visibility, mode, and width, markup toolbar visibility, and highlight colour; search temporarily replacing and then restoring the sidebar mode.
   - Shortcut-default migration tests modelled on the keybind manager and settings storage tests: untouched actions get new defaults, rebound actions are kept, and collisions favour the reader.
+- **Appearance coverage.** Check that the popover and View submenu offer the same choices, slider edits affect only the active Document, and session restoration uses each saved Visual State. Cover a fresh install and reset with and without remembered values, a saved legacy Default preference, and inheritance of a Custom filter when Remember Last Filter is on. When it is off, check the configured default and the Original fallback. Verify that Slate filters pages and thumbnails while the chrome follows the system appearance.
 - **Seam 3: native save adapter and EmbedPDF browser checks.**
   - Page Rotation bytes are written and preserved by the native save adapter contract (prior art: native PDF save adapter tests and the Rust save tests).
   - The headless EmbedPDF composition is covered by extending the existing EmbedPDF Playwright verification scripts (reading, navigation, annotations, offline) to drive the new chrome.
@@ -193,12 +197,13 @@ It applies on macOS, Windows, and Linux; only macOS gets the overlay title bar w
 - Annotation tools beyond Highlight and Text note until each passes verification (shapes, ink, signatures, text boxes, stamps).
 - Page reordering, insertion, deletion, or any restructuring other than Page Rotation.
 - Native macOS window tabs.
-- Changing preset inheritance or making filters app-wide.
+- Applying a single appearance filter to all open Documents at once.
 - Persisting Navigation History or thumbnail selection.
 - Using SF Symbols.
 
 ## Further Notes
 
+- **Release scope.** The Appearance rules above describe `develop` after [PR #163](https://github.com/ssword/Monight/pull/163) merged on 2026-11-30. The earlier [v0.7.0 release](https://github.com/ssword/Monight/releases/tag/v0.7.0) ships the blue-grey preset as Default and uses it as the factory default.
 - Prerequisite ADR: 0003 supersedes ADR 0002 for the ready-made interface and, for Page Rotation only, view-only rotation and the restructuring exclusion.
 - Preview reference snapshots live under the `design/apple-preview-UI` directory; brand colour tokens live under `design/brand-2026`.
 - Open ADR 0002 work (Recovery Draft rebasing on conflict/Save As, issue #91) also applies to Page Rotation once rotation shares the Recovery Draft path.
