@@ -626,6 +626,21 @@ export function createReaderActions({
   };
 
   const navigationHistories = createNavigationHistories();
+  /** Smart Zoom memory: each Document's last Zoom Intent other than fit width, this run only. */
+  const lastNonFitWidthZoom = new Map<string, ZoomIntent>();
+  const rememberZoomIntent = (filePath: string, zoomIntent: ZoomIntent) => {
+    if (zoomIntent.kind !== 'fit-width') lastNonFitWidthZoom.set(filePath, { ...zoomIntent });
+  };
+  const renameZoomMemory = (from: string, to: string) => {
+    const remembered = lastNonFitWidthZoom.get(from);
+    if (!remembered) return;
+    lastNonFitWidthZoom.delete(from);
+    lastNonFitWidthZoom.set(to, remembered);
+  };
+  for (const document of normalizedInitialSession.documents) {
+    if (document.visualState)
+      rememberZoomIntent(document.filePath, document.visualState.zoomIntent);
+  }
   /** How a move to a Reading Position affects Navigation History. */
   type HistoryEffect = 'none' | 'record' | NavigationDirection;
   /**
@@ -898,6 +913,7 @@ export function createReaderActions({
     if (document.visualState && visualStatesEqual(document.visualState, visualState)) {
       return { status: 'no-op', revision: latest.revision };
     }
+    rememberZoomIntent(filePath, visualState.zoomIntent);
     const documents = latest.documents.map((item) =>
       item.filePath === filePath
         ? {
@@ -1017,6 +1033,7 @@ export function createReaderActions({
 
       for (const [requestedPath, canonicalPath] of canonicalByRequestedPath) {
         navigationHistories.rename(requestedPath, canonicalPath);
+        renameZoomMemory(requestedPath, canonicalPath);
       }
       return commit(
         { schemaVersion: READING_SESSION_SCHEMA_VERSION, activeDocumentPath, documents },
@@ -1126,6 +1143,7 @@ export function createReaderActions({
           const latestTransition = closeDocumentTransition(latest, action.filePath);
           if (!latestTransition) return { status: 'no-op', revision: latest.revision };
           navigationHistories.discard(action.filePath);
+          lastNonFitWidthZoom.delete(action.filePath);
           const outcome = await commit(
             { schemaVersion: READING_SESSION_SCHEMA_VERSION, ...latestTransition },
             'immediate',
@@ -1432,6 +1450,7 @@ export function createReaderActions({
           if (oldSource) void pdfSaveAdapter.releaseSource?.(oldSource).catch(() => undefined);
           editing.markSaved(exportedRevision);
           navigationHistories.rename(filePath, selected.canonicalPath);
+          renameZoomMemory(filePath, selected.canonicalPath);
           const latest = session.snapshot();
           return commit(
             {
@@ -2001,10 +2020,7 @@ export function createReaderActions({
 
       if (action.type === 'setZoomIntent' || action.type === 'smartZoom') {
         const smartZoom = action.type === 'smartZoom';
-        const requestedZoomIntent: ZoomIntent = smartZoom
-          ? { kind: 'fit-width' }
-          : action.zoomIntent;
-        if (!validZoomIntent(requestedZoomIntent)) {
+        if (!smartZoom && !validZoomIntent(action.zoomIntent)) {
           return { status: 'no-op', revision: revision() };
         }
 
@@ -2017,9 +2033,11 @@ export function createReaderActions({
               expectedGeneration,
               options,
               async (current, projectionOptions) => {
-                if (smartZoom && current.zoomIntent.kind === 'fit-width') {
-                  return null;
-                }
+                const requestedZoomIntent: ZoomIntent = smartZoom
+                  ? current.zoomIntent.kind === 'fit-width'
+                    ? (lastNonFitWidthZoom.get(filePath) ?? { kind: 'actual-size' })
+                    : { kind: 'fit-width' }
+                  : action.zoomIntent;
                 if (
                   requestedZoomIntent.kind === 'manual' &&
                   current.zoomIntent.kind === 'manual' &&
