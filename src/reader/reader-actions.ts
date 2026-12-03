@@ -110,7 +110,7 @@ export interface ReaderProjection {
   applyZoomIntent?(
     filePath: string,
     zoomIntent: ZoomIntent,
-    options?: ReaderActionOptions,
+    options?: ZoomIntentOptions,
   ): Promise<ZoomIntent>;
   applyRelativeZoom?(
     filePath: string,
@@ -131,6 +131,11 @@ export interface ReaderProjection {
 
 export interface ReaderActionOptions {
   readonly isCancelled?: () => boolean;
+}
+
+/** A Zoom Intent change may keep the content under a viewport point in place. */
+export interface ZoomIntentOptions extends ReaderActionOptions {
+  readonly focalPoint?: SmartZoomFocalPoint;
 }
 
 export type ReaderAction =
@@ -2033,7 +2038,9 @@ export function createReaderActions({
                 const zoomIntent = await projection.applyZoomIntent(
                   filePath,
                   requestedZoomIntent,
-                  projectionOptions,
+                  smartZoom
+                    ? { ...projectionOptions, focalPoint: action.focalPoint }
+                    : projectionOptions,
                 );
                 return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
               },
