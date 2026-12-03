@@ -29,7 +29,10 @@ pub fn viewport_point(x: f64, y: f64, view_height: f64, flipped: bool) -> SmartZ
 pub fn install(app: &tauri::AppHandle) {
     use tauri::Manager;
 
+    // Tauri builds the windows in tauri.conf.json before the setup hook runs,
+    // so "main" exists here; a miss means the config changed.
     let Some(window) = app.get_webview_window("main") else {
+        eprintln!("Smart Zoom hook unavailable: no \"main\" window at setup");
         return;
     };
     let handle = app.clone();
