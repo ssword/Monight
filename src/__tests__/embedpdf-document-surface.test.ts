@@ -973,7 +973,7 @@ describe('EmbedPDF Document surface', () => {
 
     expect(runtime.applyFilter).toHaveBeenCalledWith('brightness(0.8)');
     expect(runtime.setViewMode).toHaveBeenCalledWith('continuous');
-    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' });
+    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, undefined);
     expect(PRESETS.default).toBeDefined();
     expect('openSearch' in surface.rendering).toBe(false);
   });
@@ -1034,6 +1034,6 @@ describe('EmbedPDF Document surface', () => {
       { kind: 'fit-width' },
       { x: 40, y: 900 },
     );
-    expect(runtime.setZoomIntent).toHaveBeenNthCalledWith(2, { kind: 'fit-page' });
+    expect(runtime.setZoomIntent).toHaveBeenNthCalledWith(2, { kind: 'fit-page' }, undefined);
   });
 });

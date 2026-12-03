@@ -4,7 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { debugLog } from '../lib/debug-log';
 import type { DocumentIntake, OpenDocumentsOptions } from '../reader/document-intake';
-import type { DispatchReaderAction } from '../reader/reader-actions';
+import type { DispatchReaderAction, ViewportPoint } from '../reader/reader-actions';
 import { showToast } from './dialogs';
 import { intakeFiles, reportDocumentIntakeOutcomes } from './file-actions';
 
@@ -38,7 +38,7 @@ interface TauriListenerContext {
   /** Runs a native View, Go or Tools menu item; see reader-commands.ts. */
   runReaderCommand: (id: string) => Promise<boolean>;
   /** Native macOS Smart Zoom (two-finger double tap) at a viewport point. */
-  smartZoom: (point: { x: number; y: number }) => void;
+  smartZoom: (point: ViewportPoint) => void;
 }
 
 export async function setupTauriListeners({

@@ -14,7 +14,7 @@ import type {
   DocumentAnnotationKind,
   DocumentAnnotationSnapshot,
 } from '../reader/document-queries';
-import type { ReadingPosition, ZoomIntent } from '../reader/reader-actions';
+import type { ReadingPosition, ViewportPoint, ZoomIntent } from '../reader/reader-actions';
 
 interface EmbedPdfDestination {
   readonly pageIndex: number;
@@ -157,6 +157,34 @@ export function embedPdfLinkGeometries(path: readonly EventTarget[]): EmbedPdfLi
 // EmbedPDF 2.15.0 DOM integration. Revalidate against the actual runtime on upgrade.
 /** The viewer's scrolling viewport; its only child holds the laid-out pages. */
 export const EMBEDPDF_VIEWPORT_SELECTOR = '.bg-bg-app[style*="overflow: auto"]';
+
+/** A viewport point (CSS pixels, top-left origin) to the scroller's own coordinates. */
+export function viewportCenterFor(
+  viewportElement: Element | null,
+  point: ViewportPoint | undefined,
+): { vx: number; vy: number } | undefined {
+  if (!viewportElement || !point) return undefined;
+  const bounds = viewportElement.getBoundingClientRect();
+  return { vx: point.x - bounds.left, vy: point.y - bounds.top };
+}
+
+/**
+ * Whether the viewer's scroller, if it is in an event's path, can still scroll
+ * sideways in `direction` (1 = right, -1 = left).
+ */
+export function embedPdfCanScrollSideways(
+  path: readonly EventTarget[],
+  direction: 1 | -1,
+): boolean {
+  const scroller = path.find(
+    (node): node is HTMLElement =>
+      node instanceof HTMLElement && node.matches(EMBEDPDF_VIEWPORT_SELECTOR),
+  );
+  if (!scroller) return false;
+  return direction > 0
+    ? scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1
+    : scroller.scrollLeft > 0;
+}
 
 export function embedPdfReadingFilterStyle(): string {
   return `
