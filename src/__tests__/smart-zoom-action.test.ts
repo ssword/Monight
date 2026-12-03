@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { READER_ACTION_COMMANDS } from '../app/reader-commands';
 import {
   createReaderActions,
   type ZoomIntent,
@@ -124,6 +125,18 @@ describe('smartZoom Reader Action', () => {
       });
       await tap();
       expect(zoom()).toEqual({ kind: 'manual', scale: 3.25 });
+    });
+
+    it.each([
+      ['Zoom to Fit', READER_ACTION_COMMANDS.zoomToFit, { kind: 'fit-page' }],
+      ['Actual Size', READER_ACTION_COMMANDS.actualSize, { kind: 'actual-size' }],
+      ['Zoom In', READER_ACTION_COMMANDS.zoomIn, { kind: 'manual', scale: 2 }],
+    ] as const)('returns to what the %s command set', async (_name, command, expected) => {
+      const { reader, zoom, tap } = setup([doc('/a.pdf', { kind: 'manual', scale: 1.7 })]);
+      await reader.dispatch(command());
+      await reader.dispatch(READER_ACTION_COMMANDS.zoomToWidth());
+      await tap();
+      expect(zoom()).toEqual(expected);
     });
 
     it('goes to Actual Size with no recorded intent', async () => {
