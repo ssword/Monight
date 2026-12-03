@@ -931,6 +931,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         isMac: isMacPlatform,
         isSlideshow: () => presentationController?.isActive() ?? false,
         dispatch: dispatchReaderAction,
+        viewMode: () => documentWorkspace?.activeRenderingState()?.viewMode ?? null,
       });
     }
 
