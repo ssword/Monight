@@ -1,11 +1,6 @@
 import type { ViewMode } from '../lib/document-features';
-import type { DispatchReaderAction } from '../reader/reader-actions';
-
-export interface ViewportPoint {
-  /** Viewport CSS pixels, top-left origin. */
-  x: number;
-  y: number;
-}
+import type { DispatchReaderAction, ViewportPoint } from '../reader/reader-actions';
+import { embedPdfCanScrollSideways } from './embedpdf-navigation-geometry';
 
 export interface TrackpadGesturesOptions {
   /** The document viewport host. Only gestures landing inside it are admitted. */
@@ -14,13 +9,13 @@ export interface TrackpadGesturesOptions {
   isMac: () => boolean;
   isSlideshow: () => boolean;
   dispatch: DispatchReaderAction;
+  /** The active document's view mode; swipes turn pages in Single and Spread only. */
+  viewMode: () => ViewMode | null;
   /** Topmost element at a viewport point; defaults to `document.elementFromPoint`. */
   elementAtPoint?: (point: ViewportPoint) => Element | null;
-  /** The active document's view mode; swipes turn pages in Single and Spread only. */
-  viewMode?: () => ViewMode | null;
   /**
    * Whether the viewport can still scroll sideways in `direction` (1 = right,
-   * -1 = left); defaults to inspecting the nearest horizontal scroller in the event path.
+   * -1 = left); defaults to the EmbedPDF scroller in the event path.
    */
   canScrollSideways?: (event: WheelEvent, direction: 1 | -1) => boolean;
 }
@@ -28,17 +23,8 @@ export interface TrackpadGesturesOptions {
 /** A wheel-input silence this long ends a swipe (wheel events carry no phases). */
 const SWIPE_QUIET_GAP_MS = 150;
 
-function defaultCanScrollSideways(event: WheelEvent, direction: 1 | -1): boolean {
-  for (const node of event.composedPath()) {
-    if (!(node instanceof HTMLElement)) continue;
-    if (node.scrollWidth > node.clientWidth + 1) {
-      return direction > 0
-        ? node.scrollLeft + node.clientWidth < node.scrollWidth - 1
-        : node.scrollLeft > 0;
-    }
-  }
-  return false;
-}
+const defaultCanScrollSideways = (event: WheelEvent, direction: 1 | -1): boolean =>
+  embedPdfCanScrollSideways(event.composedPath(), direction);
 
 export interface TrackpadGestures {
   /** Handle a native Smart Zoom (two-finger double tap) at the tap location. */
@@ -48,15 +34,15 @@ export interface TrackpadGestures {
 
 /**
  * Input adapter that turns macOS trackpad gestures into Reader Actions.
- * Swipe page turns are added here as another gesture handler.
+ * Smart Zoom arrives from the native hook; swipes arrive as horizontal wheel input.
  */
 export function createTrackpadGestures(options: TrackpadGesturesOptions): TrackpadGestures {
-  const { host, isMac, isSlideshow, dispatch } = options;
+  const { host, isMac, isSlideshow, dispatch, viewMode } = options;
   const elementAtPoint =
     options.elementAtPoint ?? ((point) => document.elementFromPoint(point.x, point.y));
-  const viewMode = options.viewMode ?? (() => null);
   const canScrollSideways = options.canScrollSideways ?? defaultCanScrollSideways;
   let destroyed = false;
+  const admitted = (): boolean => !destroyed && isMac() && !isSlideshow();
 
   // A swipe is a run of wheel events separated by less than the quiet gap.
   let swipeActive = false;
@@ -85,8 +71,6 @@ export function createTrackpadGestures(options: TrackpadGesturesOptions): Trackp
   };
   host.addEventListener('wheel', onWheel, { passive: true });
 
-  const admitted = (): boolean => !destroyed && isMac() && !isSlideshow();
-
   // Chrome and popovers sit outside the host, so the topmost element decides.
   const overViewport = (point: ViewportPoint): boolean => {
     const target = elementAtPoint(point);
@@ -98,11 +82,9 @@ export function createTrackpadGestures(options: TrackpadGesturesOptions): Trackp
       if (!admitted() || !overViewport(point)) {
         return;
       }
-      void dispatch({ type: 'smartZoom', focalPoint: { x: point.x, y: point.y } }).catch(
-        (error: unknown) => {
-          console.error('Smart Zoom failed:', error);
-        },
-      );
+      void dispatch({ type: 'smartZoom', focalPoint: point }).catch((error: unknown) => {
+        console.error('Smart Zoom failed:', error);
+      });
     },
     destroy() {
       destroyed = true;

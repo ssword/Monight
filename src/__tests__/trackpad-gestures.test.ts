@@ -14,6 +14,7 @@ describe('trackpad gestures: Smart Zoom', () => {
       isMac: () => mac,
       isSlideshow: () => slideshow,
       dispatch,
+      viewMode: () => null,
       elementAtPoint: () => topmost,
     });
 
@@ -93,7 +94,7 @@ describe('trackpad gestures: swipe page turns', () => {
     const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init });
     // happy-dom drops modifier keys from WheelEvent init.
     Object.defineProperty(event, 'ctrlKey', { value: init.ctrlKey ?? false });
-    document.getElementById('pdf-container')!.dispatchEvent(event);
+    (document.getElementById('pdf-container') as HTMLElement).dispatchEvent(event);
   };
 
   beforeEach(() => {
