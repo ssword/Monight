@@ -98,6 +98,30 @@ describe('smartZoom Reader Action', () => {
       expect(zoom()).toEqual({ kind: 'manual', scale: 2 });
     });
 
+    it('returns to the result of zoomOut', async () => {
+      const { reader, zoom, tap } = setup([doc('/a.pdf', { kind: 'fit-width' })]);
+      await reader.dispatch({ type: 'zoomOut' });
+      await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'fit-width' } });
+      await tap();
+      expect(zoom()).toEqual({ kind: 'manual', scale: 2 });
+    });
+
+    it('returns to a manual scale reported by a pinch zoom-change', async () => {
+      const { reader, zoom, tap } = setup([doc('/a.pdf', { kind: 'fit-width' })]);
+      await reader.dispatch({
+        type: 'setZoomIntent',
+        filePath: '/a.pdf',
+        zoomIntent: { kind: 'manual', scale: 3.25 },
+      });
+      await reader.dispatch({
+        type: 'setZoomIntent',
+        filePath: '/a.pdf',
+        zoomIntent: { kind: 'fit-width' },
+      });
+      await tap();
+      expect(zoom()).toEqual({ kind: 'manual', scale: 3.25 });
+    });
+
     it('goes to Actual Size with no recorded intent', async () => {
       const { zoom, tap } = setup([doc('/a.pdf', { kind: 'fit-width' })]);
       await tap();
