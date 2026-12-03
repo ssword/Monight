@@ -23,7 +23,7 @@ describe('Bookmarks sidebar mode', () => {
     filePath: FILE,
     pageCount,
     currentPage,
-    filterSettings: PRESETS.default,
+    filterSettings: PRESETS.slate,
     query: {
       filePath: FILE,
       generation: 1,

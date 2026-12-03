@@ -729,8 +729,8 @@ describe('native menu listing', () => {
       {
         id: 'view.appearance',
         items: [
-          { id: 'view.appearance.default', text: 'Default' },
           { id: 'view.appearance.original', text: 'Original' },
+          { id: 'view.appearance.slate', text: 'Slate' },
           { id: 'view.appearance.redeye', text: 'Redeye' },
           { id: 'view.appearance.sepia', text: 'Sepia' },
           { id: 'view.appearance.custom', text: 'Custom' },
