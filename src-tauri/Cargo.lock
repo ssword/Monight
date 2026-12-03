@@ -2336,6 +2336,7 @@ dependencies = [
 name = "monight"
 version = "0.0.0"
 dependencies = [
+ "block2",
  "clap",
  "libc",
  "lopdf",

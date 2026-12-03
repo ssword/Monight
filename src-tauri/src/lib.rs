@@ -19,6 +19,7 @@ mod pdf_print;
 mod pdf_replace;
 mod pdf_save;
 mod recovery_drafts;
+mod smart_zoom;
 #[cfg(test)]
 mod test_support;
 
@@ -368,6 +369,9 @@ pub fn run() {
             }
 
             let app_handle = app.handle();
+
+            #[cfg(target_os = "macos")]
+            smart_zoom::install(app_handle);
 
             // Create and set application menu
             let menu = menu::create_menu(app.handle())?;

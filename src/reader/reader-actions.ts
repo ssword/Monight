@@ -28,6 +28,11 @@ export interface LegacyReadingPosition {
 
 export type RestorableReadingPosition = ReadingPosition | LegacyReadingPosition;
 
+export interface SmartZoomFocalPoint {
+  x: number;
+  y: number;
+}
+
 export type ZoomIntent =
   | { readonly kind: 'manual'; readonly scale: number }
   | { readonly kind: 'actual-size' }
@@ -147,6 +152,8 @@ export type ReaderAction =
   | { type: 'goToPreviousPage'; filePath?: string }
   | { type: 'settleReadingPosition'; filePath: string; readingPosition: ReadingPosition }
   | { type: 'setZoomIntent'; zoomIntent: ZoomIntent; filePath?: string }
+  /** Two-finger double tap (macOS). The focal point is in viewport CSS pixels, top-left origin. */
+  | { type: 'smartZoom'; focalPoint: SmartZoomFocalPoint; filePath?: string }
   | { type: 'zoomIn'; filePath?: string }
   | { type: 'zoomOut'; filePath?: string }
   | { type: 'setViewMode'; viewMode: ViewMode; filePath?: string }
@@ -1992,8 +1999,12 @@ export function createReaderActions({
         );
       }
 
-      if (action.type === 'setZoomIntent') {
-        if (!validZoomIntent(action.zoomIntent)) {
+      if (action.type === 'setZoomIntent' || action.type === 'smartZoom') {
+        const smartZoom = action.type === 'smartZoom';
+        const requestedZoomIntent: ZoomIntent = smartZoom
+          ? { kind: 'fit-width' }
+          : action.zoomIntent;
+        if (!validZoomIntent(requestedZoomIntent)) {
           return { status: 'no-op', revision: revision() };
         }
 
@@ -2006,10 +2017,13 @@ export function createReaderActions({
               expectedGeneration,
               options,
               async (current, projectionOptions) => {
+                if (smartZoom && current.zoomIntent.kind === 'fit-width') {
+                  return null;
+                }
                 if (
-                  action.zoomIntent.kind === 'manual' &&
+                  requestedZoomIntent.kind === 'manual' &&
                   current.zoomIntent.kind === 'manual' &&
-                  current.zoomIntent.scale === action.zoomIntent.scale
+                  current.zoomIntent.scale === requestedZoomIntent.scale
                 ) {
                   return null;
                 }
@@ -2018,7 +2032,7 @@ export function createReaderActions({
                 }
                 const zoomIntent = await projection.applyZoomIntent(
                   filePath,
-                  action.zoomIntent,
+                  requestedZoomIntent,
                   projectionOptions,
                 );
                 return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
