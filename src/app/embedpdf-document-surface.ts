@@ -136,9 +136,9 @@ export function createEmbedPdfDocumentSurfaceFactory({
       goToReadingPosition: (position, options) =>
         project(() => openedViewer.goToReadingPosition(position), options),
       setZoomIntent: (intent, options) =>
-        project(() => openedViewer.setZoomIntent(intent, options?.focalPoint), options),
-      zoomIn: (options) => project(() => openedViewer.zoomIn(), options),
-      zoomOut: (options) => project(() => openedViewer.zoomOut(), options),
+        project(() => openedViewer.setZoomIntent(intent, options), options),
+      zoomIn: (options) => project(() => openedViewer.zoomIn(options), options),
+      zoomOut: (options) => project(() => openedViewer.zoomOut(options), options),
       setViewMode: (viewMode, options) =>
         project(() => openedViewer.setViewMode(viewMode), options),
       fitToPage: (options) => project(() => openedViewer.fitToPage(), options),
