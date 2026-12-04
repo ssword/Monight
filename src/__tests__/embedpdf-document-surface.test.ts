@@ -973,7 +973,7 @@ describe('EmbedPDF Document surface', () => {
 
     expect(runtime.applyFilter).toHaveBeenCalledWith('brightness(0.8)');
     expect(runtime.setViewMode).toHaveBeenCalledWith('continuous');
-    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, {});
+    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, undefined);
     expect(PRESETS.default).toBeDefined();
     expect('openSearch' in surface.rendering).toBe(false);
   });
@@ -1034,7 +1034,7 @@ describe('EmbedPDF Document surface', () => {
       { kind: 'fit-width' },
       { focalPoint: { x: 40, y: 900 } },
     );
-    expect(runtime.setZoomIntent).toHaveBeenNthCalledWith(2, { kind: 'fit-page' }, {});
+    expect(runtime.setZoomIntent).toHaveBeenNthCalledWith(2, { kind: 'fit-page' }, undefined);
   });
 
   it('forwards the Zoom Animation option to the viewer without waiting for the animation', async () => {
@@ -1057,16 +1057,15 @@ describe('EmbedPDF Document surface', () => {
     await surface.rendering.zoomOut({ animate: true });
     await surface.rendering.setZoomIntent({ kind: 'fit-width' }, { animate: true });
     await surface.rendering.setZoomIntent({ kind: 'actual-size' }, { animate: true });
-    await surface.rendering.fitToPage({ animate: true });
     await surface.rendering.fitToPage();
     await surface.rendering.zoomIn();
 
     expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'actual-size' }, { animate: true });
-    expect(runtime.fitToPage).toHaveBeenNthCalledWith(1, { animate: true });
-    expect(runtime.fitToPage).toHaveBeenNthCalledWith(2, {});
+    // Only Slideshow fits to the page, and it stays instant: no presentation reaches the viewer.
+    expect(runtime.fitToPage).toHaveBeenCalledWith();
     expect(runtime.zoomIn).toHaveBeenNthCalledWith(1, { animate: true });
     expect(runtime.zoomOut).toHaveBeenCalledWith({ animate: true });
     expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, { animate: true });
-    expect(runtime.zoomIn).toHaveBeenNthCalledWith(2, {});
+    expect(runtime.zoomIn).toHaveBeenNthCalledWith(2, undefined);
   });
 });
