@@ -2053,7 +2053,7 @@ export function createReaderActions({
                   filePath,
                   requestedZoomIntent,
                   action.type === 'smartZoom'
-                    ? { ...projectionOptions, focalPoint: action.focalPoint }
+                    ? { ...projectionOptions, focalPoint: action.focalPoint, animate: true }
                     : action.instant
                       ? projectionOptions
                       : { ...projectionOptions, animate: true },
