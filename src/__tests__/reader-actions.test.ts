@@ -7,6 +7,7 @@ import {
   createReaderActions,
   type ReaderProjection,
   type ReadingSessionSnapshot,
+  type ZoomIntent,
 } from '../reader/reader-actions';
 
 const INITIAL_SESSION = {
@@ -3194,6 +3195,41 @@ describe('Reader Actions', () => {
     expect(reader.snapshot().documents[0].visualState).toMatchObject({
       zoomIntent: { kind: 'manual', scale: 1.5 },
     });
+  });
+
+  it('presents the reader’s Zoom In and Zoom Out as a Zoom Animation', async () => {
+    const applyRelativeZoom = vi.fn(async () => ({ kind: 'manual' as const, scale: 1.25 }));
+    const applyZoomIntent = vi.fn(async (_filePath: string, zoomIntent: ZoomIntent) => zoomIntent);
+    const reader = createReaderActions({
+      initialSession: INITIAL_SESSION,
+      projection: {
+        activateDocument: vi.fn(),
+        goToReadingPosition: vi.fn(),
+        applyRelativeZoom,
+        applyZoomIntent,
+      },
+      persist: vi.fn(),
+    });
+
+    await reader.dispatch({ type: 'zoomIn' });
+    await reader.dispatch({ type: 'zoomOut' });
+    await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'fit-width' } });
+
+    const calls = applyRelativeZoom.mock.calls as unknown as [
+      string,
+      string,
+      { animate?: boolean },
+    ][];
+    expect(calls.map((call) => [call[1], call[2].animate])).toEqual([
+      ['in', true],
+      ['out', true],
+    ]);
+    // Other zoom changes stay instant for now.
+    expect(
+      (applyZoomIntent.mock.calls[0] as unknown as [string, ZoomIntent, { animate?: boolean }])[2]
+        .animate,
+    ).toBeUndefined();
+    expect(reader.snapshot().documents[0].visualState?.zoomIntent).toEqual({ kind: 'fit-width' });
   });
 
   it('routes view mode and visual filters without admitting transient reader state', async () => {

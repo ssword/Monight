@@ -84,8 +84,8 @@ export interface DocumentRendering {
     options?: ReaderActionOptions,
   ): Promise<void>;
   setZoomIntent(intent: ZoomIntent, options?: ZoomIntentOptions): Promise<void>;
-  zoomIn(options?: ReaderActionOptions): Promise<void>;
-  zoomOut(options?: ReaderActionOptions): Promise<void>;
+  zoomIn(options?: ZoomIntentOptions): Promise<void>;
+  zoomOut(options?: ZoomIntentOptions): Promise<void>;
   setViewMode(viewMode: ViewMode, options?: ReaderActionOptions): Promise<void>;
   fitToPage(options?: ReaderActionOptions): Promise<void>;
   applyFilter(filterCss: string, options?: ReaderActionOptions): void;

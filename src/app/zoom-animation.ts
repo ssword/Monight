@@ -1,0 +1,160 @@
+export interface ScreenPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface ZoomAnimationTransform {
+  readonly scale: number;
+  readonly translateX: number;
+  readonly translateY: number;
+}
+
+export interface ZoomAnimationTransformInput {
+  /** Scale shown before the zoom, and the one the viewer has committed to. */
+  readonly fromScale: number;
+  readonly toScale: number;
+  /** Where the pivot content sat on screen before and after the committed zoom. */
+  readonly pivotBefore: ScreenPoint;
+  readonly pivotAfter: ScreenPoint;
+  /** 0 shows the old on-screen size and position; 1 is the identity. */
+  readonly progress: number;
+}
+
+/**
+ * The transform that makes the committed layout look like an earlier on-screen size.
+ * Apply it with `transform-origin` at the pivot's new position:
+ * `translate(translateX, translateY) scale(scale)`.
+ */
+export function zoomAnimationTransform({
+  fromScale,
+  toScale,
+  pivotBefore,
+  pivotAfter,
+  progress,
+}: ZoomAnimationTransformInput): ZoomAnimationTransform {
+  if (progress >= 1) return { scale: 1, translateX: 0, translateY: 0 };
+  const remaining = 1 - progress;
+  return {
+    scale: 1 + (fromScale / toScale - 1) * remaining,
+    translateX: (pivotBefore.x - pivotAfter.x) * remaining,
+    translateY: (pivotBefore.y - pivotAfter.y) * remaining,
+  };
+}
+
+export const ZOOM_ANIMATION_DURATION_MS = 200;
+
+/** Where the reader's place sits in the viewport: horizontally centred, at the top. */
+export function readingPositionPivot(viewport: Element): ScreenPoint {
+  const bounds = viewport.getBoundingClientRect();
+  return { x: bounds.left + bounds.width / 2, y: bounds.top };
+}
+
+export interface ZoomAnimationOptions {
+  /** The scrolling viewport; its first child is the page container that gets the transform. */
+  readonly viewport: () => Element | null;
+  readonly now?: () => number;
+  readonly requestFrame?: (callback: () => void) => number;
+  readonly cancelFrame?: (handle: number) => void;
+  /** Read at the start of each play. */
+  readonly prefersReducedMotion?: () => boolean;
+  readonly durationMs?: number;
+}
+
+export interface ZoomAnimationPlay {
+  readonly fromScale: number;
+  readonly toScale: number;
+  /** Screen position of the content that stays still, before the committed zoom. */
+  readonly pivot: ScreenPoint;
+  /** Where that content sits after the committed zoom; defaults to `pivot`. */
+  readonly pivotAfter?: ScreenPoint;
+}
+
+export interface ZoomAnimation {
+  /**
+   * Plays after the zoom is committed: the layout is already at `toScale`, and a transform
+   * eases it from the old on-screen size to none.
+   */
+  play(zoom: ZoomAnimationPlay): void;
+  /** Ends a running animation at once, leaving no transform. */
+  finish(): void;
+}
+
+const easeOut = (t: number): number => 1 - (1 - t) ** 3;
+
+const INTERRUPTING_INPUTS = ['wheel', 'pointerdown', 'touchstart'] as const;
+
+export function createZoomAnimation({
+  viewport,
+  now = () => performance.now(),
+  requestFrame = (callback) => requestAnimationFrame(callback),
+  cancelFrame = (handle) => cancelAnimationFrame(handle),
+  prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  durationMs = ZOOM_ANIMATION_DURATION_MS,
+}: ZoomAnimationOptions): ZoomAnimation {
+  let end: (() => void) | null = null;
+
+  const finish = (): void => end?.();
+
+  const play = (zoom: ZoomAnimationPlay): void => {
+    finish();
+    const viewportElement = viewport();
+    const pages = viewportElement?.firstElementChild;
+    if (!viewportElement || !(pages instanceof HTMLElement)) return;
+    if (zoom.fromScale === zoom.toScale || prefersReducedMotion()) return;
+
+    const pivotAfter = zoom.pivotAfter ?? zoom.pivot;
+    const bounds = pages.getBoundingClientRect();
+    pages.style.transformOrigin = `${pivotAfter.x - bounds.left}px ${pivotAfter.y - bounds.top}px`;
+    const start = now();
+    const scrollOrigin = { top: viewportElement.scrollTop, left: viewportElement.scrollLeft };
+    let frame: number | null = null;
+
+    const apply = (progress: number): void => {
+      const t = zoomAnimationTransform({
+        fromScale: zoom.fromScale,
+        toScale: zoom.toScale,
+        pivotBefore: zoom.pivot,
+        pivotAfter,
+        progress,
+      });
+      pages.style.transform = `translate(${t.translateX}px, ${t.translateY}px) scale(${t.scale})`;
+    };
+    const interrupt = (): void => finish();
+    // The commit's own re-anchor can still deliver a scroll event; only movement counts.
+    const interruptOnScroll = (): void => {
+      if (
+        viewportElement.scrollTop !== scrollOrigin.top ||
+        viewportElement.scrollLeft !== scrollOrigin.left
+      ) {
+        finish();
+      }
+    };
+    const tick = (): void => {
+      frame = null;
+      const elapsed = (now() - start) / durationMs;
+      if (elapsed >= 1) {
+        finish();
+        return;
+      }
+      apply(easeOut(Math.max(0, elapsed)));
+      frame = requestFrame(tick);
+    };
+
+    end = () => {
+      end = null;
+      if (frame !== null) cancelFrame(frame);
+      for (const type of INTERRUPTING_INPUTS) viewportElement.removeEventListener(type, interrupt);
+      viewportElement.removeEventListener('scroll', interruptOnScroll);
+      pages.style.transform = '';
+      pages.style.transformOrigin = '';
+    };
+    for (const type of INTERRUPTING_INPUTS) {
+      viewportElement.addEventListener(type, interrupt, { passive: true });
+    }
+    viewportElement.addEventListener('scroll', interruptOnScroll, { passive: true });
+    apply(0);
+    frame = requestFrame(tick);
+  };
+
+  return { play, finish };
+}
