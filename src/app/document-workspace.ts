@@ -554,6 +554,7 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
           type: 'setZoomIntent',
           filePath: identity.filePath,
           zoomIntent,
+          instant: true,
         }),
       viewModeRequested: (viewMode) =>
         dispatchSurfaceAction({

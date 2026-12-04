@@ -3224,12 +3224,46 @@ describe('Reader Actions', () => {
       ['in', true],
       ['out', true],
     ]);
-    // Other zoom changes stay instant for now.
     expect(
       (applyZoomIntent.mock.calls[0] as unknown as [string, ZoomIntent, { animate?: boolean }])[2]
         .animate,
-    ).toBeUndefined();
+    ).toBe(true);
     expect(reader.snapshot().documents[0].visualState?.zoomIntent).toEqual({ kind: 'fit-width' });
+  });
+
+  it('presents every kind of reader-chosen Zoom Intent as a Zoom Animation, but not a pinch notification', async () => {
+    const applyZoomIntent = vi.fn(async (_filePath: string, zoomIntent: ZoomIntent) => zoomIntent);
+    const reader = createReaderActions({
+      initialSession: INITIAL_SESSION,
+      projection: {
+        activateDocument: vi.fn(),
+        goToReadingPosition: vi.fn(),
+        applyZoomIntent,
+      },
+      persist: vi.fn(),
+    });
+    const intents: ZoomIntent[] = [
+      { kind: 'manual', scale: 2 },
+      { kind: 'fit-width' },
+      { kind: 'fit-page' },
+      { kind: 'actual-size' },
+    ];
+
+    for (const zoomIntent of intents) {
+      await reader.dispatch({ type: 'setZoomIntent', zoomIntent });
+    }
+    await reader.dispatch({
+      type: 'setZoomIntent',
+      zoomIntent: { kind: 'manual', scale: 3 },
+      instant: true,
+    });
+
+    const calls = applyZoomIntent.mock.calls as unknown as [
+      string,
+      ZoomIntent,
+      { animate?: boolean },
+    ][];
+    expect(calls.map((call) => call[2].animate)).toEqual([true, true, true, true, undefined]);
   });
 
   it('presents Smart Zoom as a Zoom Animation around its focal point, in both directions', async () => {
