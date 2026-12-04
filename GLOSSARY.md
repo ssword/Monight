@@ -48,6 +48,10 @@ _Avoid_: Zoom level, scale
 The macOS two-finger double tap on the trackpad, which toggles a Document between the fit width Zoom Intent and the last other Zoom Intent the reader chose for it during the current app run, keeping the content under the pointer in view. It is a Reader Action input, not a Reader Command, and follows the reader's system trackpad setting.
 _Avoid_: Double tap, double-click zoom, touchpad action
 
+**Zoom Animation**:
+The short eased transition from the old zoom to the new one when the reader chooses a Zoom Intent, pivoting on the content that stays in place. Zoom changes the reader did not choose, such as opening or restoring a Document, Slideshow's fit, or re-fitting after a resize, are instant, and so is every zoom when the system asks for reduced motion.
+_Avoid_: Smooth zoom, zoom transition, zoom effect
+
 **Reader Action**:
 A reader's semantic intent to change the active Document or its settled state, or to perform a Document-scoped effect such as link activation or printing. It is independent of whether it came from the toolbar, a keybind, a menu, search, or another input.
 _Avoid_: UI event, shortcut handler, menu command
