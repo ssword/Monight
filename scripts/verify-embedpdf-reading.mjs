@@ -14,7 +14,9 @@ import {
 } from './embedpdf-reader-chrome.mjs';
 
 export async function verifyReading(browser, origin) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 1000 },
+  });
   await page.context().route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (/^https?:$/.test(url.protocol) && url.origin !== origin) await route.abort();
@@ -199,8 +201,14 @@ export async function verifyReading(browser, origin) {
   const instant = async () => {
     await page.evaluate(async () => {
       const { reader } = window.readingSmoke;
-      await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'manual', scale: 1.4 } });
-      await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'manual', scale: 1.6 } });
+      await reader.dispatch({
+        type: 'setZoomIntent',
+        zoomIntent: { kind: 'manual', scale: 1.4 },
+      });
+      await reader.dispatch({
+        type: 'setZoomIntent',
+        zoomIntent: { kind: 'manual', scale: 1.6 },
+      });
     });
     await page.waitForTimeout(400);
     return page.evaluate(
@@ -221,13 +229,61 @@ export async function verifyReading(browser, origin) {
     'Reduced motion must never apply a transform',
   );
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.evaluate(() =>
-    window.readingSmoke.reader.dispatch({
-      type: 'setZoomIntent',
-      zoomIntent: { kind: 'manual', scale: 1.4 },
-    }),
+  // Rapid Zoom Ins retarget the running Zoom Animation (ADR 0006): they end where three
+  // unanimated Zoom Ins (reduced motion) end, with no transform left behind.
+  const resetZoom = async () => {
+    await page.evaluate(() =>
+      window.readingSmoke.reader.dispatch({
+        type: 'setZoomIntent',
+        zoomIntent: { kind: 'manual', scale: 1.4 },
+      }),
+    );
+    await page.waitForTimeout(600);
+  };
+  const threeZoomIns = async () => {
+    await resetZoom();
+    const result = await page.evaluate(async () => {
+      const viewport = document
+        .querySelector('.embedpdf-document-surface[data-visible="true"] embedpdf-container')
+        .shadowRoot.querySelector('.bg-bg-app[style*="overflow: auto"]');
+      let sawTransform = false;
+      let recording = true;
+      const sample = () => {
+        if (viewport.firstElementChild.style.transform !== '') sawTransform = true;
+        if (recording) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      const { reader } = window.readingSmoke;
+      const pending = [];
+      for (let i = 0; i < 3; i += 1) {
+        pending.push(reader.dispatch({ type: 'zoomIn' }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await Promise.all(pending);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      recording = false;
+      return {
+        sawTransform,
+        transform: viewport.firstElementChild.style.transform,
+        zoom: window.readingSmoke.workspace.activeRenderingState().zoomIntent,
+        position: window.readingSmoke.workspace.activeReadingPosition().readingPosition,
+      };
+    });
+    return result;
+  };
+  const rapid = await threeZoomIns();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const rapidInstant = await threeZoomIns();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert.ok(rapid.sawTransform, 'Rapid Zoom Ins must animate');
+  assert.equal(rapid.transform, '', 'Rapid Zoom Ins must leave no transform');
+  assert.deepEqual(rapid.zoom, rapidInstant.zoom, 'Rapid Zoom Ins must end at the same zoom');
+  assert.equal(rapid.position.page, rapidInstant.position.page);
+  assert.ok(
+    Math.abs(rapid.position.location - rapidInstant.position.location) < 0.01,
+    `Rapid Zoom Ins must keep the Reading Position: ${JSON.stringify({ rapid: rapid.position, rapidInstant: rapidInstant.position })}`,
   );
-  await page.waitForTimeout(400);
+  await resetZoom();
   // Rotation is a Page Rotation edit of the PDF; the ready-made view rotation is unavailable.
   const viewRotation = await page.evaluate(async () => {
     const container = document.querySelector(
@@ -292,8 +348,14 @@ export async function verifyReading(browser, origin) {
     await page.evaluate(async (scenario) => {
       const { reader, intake } = window.readingSmoke;
       await intake.open([scenario.path]);
-      await reader.dispatch({ type: 'setViewMode', viewMode: scenario.viewMode });
-      await reader.dispatch({ type: 'setZoomIntent', zoomIntent: scenario.zoomIntent });
+      await reader.dispatch({
+        type: 'setViewMode',
+        viewMode: scenario.viewMode,
+      });
+      await reader.dispatch({
+        type: 'setZoomIntent',
+        zoomIntent: scenario.zoomIntent,
+      });
       await reader.dispatch({
         type: 'activateDocumentTarget',
         target: { readingPosition: scenario.position },
@@ -366,7 +428,10 @@ export async function verifyReading(browser, origin) {
     'Presentation must not persist transient visual state',
   );
   await page.evaluate(() =>
-    window.readingSmoke.reader.dispatch({ type: 'activateDocument', filePath: '/docs/first.pdf' }),
+    window.readingSmoke.reader.dispatch({
+      type: 'activateDocument',
+      filePath: '/docs/first.pdf',
+    }),
   );
   const transform = await page.evaluate(() =>
     window.readingSmoke.workspace.viewTransform('/docs/first.pdf'),
@@ -382,7 +447,12 @@ export async function verifyReading(browser, origin) {
         .find(
           (rect) => rect.left <= 450 && rect.right >= 450 && rect.top <= 400 && rect.bottom >= 400,
         );
-      return page ? { x: (450 - page.left) / page.width, y: (400 - page.top) / page.height } : null;
+      return page
+        ? {
+            x: (450 - page.left) / page.width,
+            y: (400 - page.top) / page.height,
+          }
+        : null;
     });
   const focusBefore = await gestureFocus();
   assert.ok(focusBefore);
@@ -411,7 +481,10 @@ export async function verifyReading(browser, origin) {
   await page.evaluate(async () => {
     await window.readingSmoke.reader.flush();
     const saved = JSON.parse(localStorage.getItem('reading-session'));
-    saved.documents.push({ ...saved.documents[0], filePath: '/alias/first.pdf' });
+    saved.documents.push({
+      ...saved.documents[0],
+      filePath: '/alias/first.pdf',
+    });
     saved.documents.push({
       ...saved.documents[0],
       filePath: '/docs/broken.pdf',
@@ -451,7 +524,10 @@ export async function verifyReading(browser, origin) {
   assert.match(new TextDecoder().decode(new Uint8Array(originalBytes)), /\/Rotate 90/);
   await page.evaluate(async () => {
     const { reader } = window.readingSmoke;
-    await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'manual', scale: 2 } });
+    await reader.dispatch({
+      type: 'setZoomIntent',
+      zoomIntent: { kind: 'manual', scale: 2 },
+    });
     await reader.dispatch({
       type: 'activateDocumentTarget',
       target: { readingPosition: { page: 2, location: 0.25 } },
@@ -639,7 +715,9 @@ export async function verifyReadingChrome(browser, origin) {
 
 /** Verifies rendered macOS zoom commands and how Actual Size responds to a display change. */
 export async function verifyMacZoom(browser, origin) {
-  const reader = await openReaderChrome(browser, origin, { platform: 'MacIntel' });
+  const reader = await openReaderChrome(browser, origin, {
+    platform: 'MacIntel',
+  });
   const { page } = reader;
   try {
     await openDocuments(page, ['/smoke/moon.pdf']);

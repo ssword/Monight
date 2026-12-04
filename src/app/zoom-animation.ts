@@ -100,6 +100,17 @@ export interface ZoomAnimation {
   play(zoom: ZoomAnimationPlay): void;
   /** Ends a running animation at once, leaving no transform. */
   finish(): void;
+  /**
+   * Call just before committing a zoom that may retarget a running animation: the animation
+   * stops advancing but keeps showing what is on screen, and the next `play` continues from
+   * there instead of from the old size. `finish` (or a reader input) still ends it.
+   */
+  hold(): void;
+  /**
+   * While held, maps a point as the reader sees it on screen to where that content sits in the
+   * committed layout (the held transform is not applied, so layout can be measured).
+   */
+  layoutPoint(point: ScreenPoint): ScreenPoint;
 }
 
 const easeOut = (t: number): number => 1 - (1 - t) ** 3;
@@ -115,11 +126,50 @@ export function createZoomAnimation({
   durationMs = ZOOM_ANIMATION_DURATION_MS,
 }: ZoomAnimationOptions): ZoomAnimation {
   let end: (() => void) | null = null;
+  // The transform last put on screen, and the origin it was applied with.
+  let onScreen: { transform: ZoomAnimationTransform; origin: ScreenPoint } | null = null;
+  let held = false;
+  let pagesElement: HTMLElement | null = null;
+  let stopFrames: (() => void) | null = null;
 
   const finish = (): void => end?.();
 
-  const play = (zoom: ZoomAnimationPlay): void => {
+  const hold = (): void => {
+    if (!end) return;
+    held = true;
+    stopFrames?.();
+    // Measuring (and the commit) happens against the plain layout; `play` shows the transform again.
+    if (pagesElement) {
+      pagesElement.style.transform = '';
+      pagesElement.style.transformOrigin = '';
+    }
+  };
+
+  const layoutPoint = (point: ScreenPoint): ScreenPoint => {
+    if (!held || !onScreen) return point;
+    const { transform: t, origin } = onScreen;
+    return {
+      x: origin.x + (point.x - origin.x - t.translateX) / t.scale,
+      y: origin.y + (point.y - origin.y - t.translateY) / t.scale,
+    };
+  };
+
+  const play = (requested: ZoomAnimationPlay): void => {
+    // A retarget: the transform on screen now becomes the starting point against the new layout.
+    const carried = held ? onScreen : null;
     finish();
+    let zoom = requested;
+    if (carried) {
+      const { transform: t, origin } = carried;
+      zoom = {
+        ...requested,
+        fromScale: requested.fromScale * t.scale,
+        pivot: {
+          x: t.scale * requested.pivot.x + origin.x * (1 - t.scale) + t.translateX,
+          y: t.scale * requested.pivot.y + origin.y * (1 - t.scale) + t.translateY,
+        },
+      };
+    }
     const viewportElement = viewport();
     const pages = viewportElement?.firstElementChild;
     if (!viewportElement || !(pages instanceof HTMLElement)) return;
@@ -129,6 +179,8 @@ export function createZoomAnimation({
     const bounds = pages.getBoundingClientRect();
     pages.style.transformOrigin = `${pivotAfter.x - bounds.left}px ${pivotAfter.y - bounds.top}px`;
     const start = now();
+    const origin = pivotAfter;
+    pagesElement = pages;
     const scrollOrigin = { top: viewportElement.scrollTop, left: viewportElement.scrollLeft };
     let frame: number | null = null;
 
@@ -140,11 +192,13 @@ export function createZoomAnimation({
         pivotAfter,
         progress,
       });
+      onScreen = { transform: t, origin };
       pages.style.transform = `translate(${t.translateX}px, ${t.translateY}px) scale(${t.scale})`;
     };
     const interrupt = (): void => finish();
     // The commit's own re-anchor can still deliver a scroll event; only movement counts.
     const interruptOnScroll = (): void => {
+      if (held) return;
       if (
         viewportElement.scrollTop !== scrollOrigin.top ||
         viewportElement.scrollLeft !== scrollOrigin.left
@@ -165,6 +219,10 @@ export function createZoomAnimation({
 
     end = () => {
       end = null;
+      held = false;
+      onScreen = null;
+      pagesElement = null;
+      stopFrames = null;
       if (frame !== null) cancelFrame(frame);
       for (const type of INTERRUPTING_INPUTS) viewportElement.removeEventListener(type, interrupt);
       viewportElement.removeEventListener('scroll', interruptOnScroll);
@@ -175,9 +233,13 @@ export function createZoomAnimation({
       viewportElement.addEventListener(type, interrupt, { passive: true });
     }
     viewportElement.addEventListener('scroll', interruptOnScroll, { passive: true });
+    stopFrames = () => {
+      if (frame !== null) cancelFrame(frame);
+      frame = null;
+    };
     apply(0);
     frame = requestFrame(tick);
   };
 
-  return { play, finish };
+  return { play, finish, hold, layoutPoint };
 }
