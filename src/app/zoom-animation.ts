@@ -106,6 +106,11 @@ export interface ZoomAnimation {
    * there instead of from the old size. `finish` (or a reader input) still ends it.
    */
   hold(): void;
+  /**
+   * While held, maps a point as the reader sees it on screen to where that content sits in the
+   * committed layout (the held transform is not applied, so layout can be measured).
+   */
+  layoutPoint(point: ScreenPoint): ScreenPoint;
 }
 
 const easeOut = (t: number): number => 1 - (1 - t) ** 3;
@@ -124,6 +129,7 @@ export function createZoomAnimation({
   // The transform last put on screen, and the origin it was applied with.
   let onScreen: { transform: ZoomAnimationTransform; origin: ScreenPoint } | null = null;
   let held = false;
+  let pagesElement: HTMLElement | null = null;
   let stopFrames: (() => void) | null = null;
 
   const finish = (): void => end?.();
@@ -132,6 +138,20 @@ export function createZoomAnimation({
     if (!end) return;
     held = true;
     stopFrames?.();
+    // Measuring (and the commit) happens against the plain layout; `play` shows the transform again.
+    if (pagesElement) {
+      pagesElement.style.transform = '';
+      pagesElement.style.transformOrigin = '';
+    }
+  };
+
+  const layoutPoint = (point: ScreenPoint): ScreenPoint => {
+    if (!held || !onScreen) return point;
+    const { transform: t, origin } = onScreen;
+    return {
+      x: origin.x + (point.x - origin.x - t.translateX) / t.scale,
+      y: origin.y + (point.y - origin.y - t.translateY) / t.scale,
+    };
   };
 
   const play = (requested: ZoomAnimationPlay): void => {
@@ -160,6 +180,7 @@ export function createZoomAnimation({
     pages.style.transformOrigin = `${pivotAfter.x - bounds.left}px ${pivotAfter.y - bounds.top}px`;
     const start = now();
     const origin = pivotAfter;
+    pagesElement = pages;
     const scrollOrigin = { top: viewportElement.scrollTop, left: viewportElement.scrollLeft };
     let frame: number | null = null;
 
@@ -200,6 +221,7 @@ export function createZoomAnimation({
       end = null;
       held = false;
       onScreen = null;
+      pagesElement = null;
       stopFrames = null;
       if (frame !== null) cancelFrame(frame);
       for (const type of INTERRUPTING_INPUTS) viewportElement.removeEventListener(type, interrupt);
@@ -219,5 +241,5 @@ export function createZoomAnimation({
     frame = requestFrame(tick);
   };
 
-  return { play, finish, hold };
+  return { play, finish, hold, layoutPoint };
 }

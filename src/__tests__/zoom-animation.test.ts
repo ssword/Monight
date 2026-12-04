@@ -188,6 +188,19 @@ describe('Zoom Animation', () => {
       expect(pages.style.transform).toBe('');
     });
 
+    it('measures untransformed geometry while held, and maps screen points to layout points', () => {
+      const { animation, pages, frame } = setup();
+      animation.play({ fromScale: 1, toScale: 2, pivot });
+      frame(60);
+      const shown = onScreen(pages, { x: 300, y: 500 });
+      expect(animation.layoutPoint(shown).x).toBe(shown.x); // running, not held: unchanged
+      animation.hold();
+      expect(pages.style.transform).toBe('');
+      const layout = animation.layoutPoint(shown);
+      expect(layout.x).toBeCloseTo(300, 6);
+      expect(layout.y).toBeCloseTo(500, 6);
+    });
+
     it('finish() after hold() leaves no transform', () => {
       const { animation, pages, play } = setup();
       play();

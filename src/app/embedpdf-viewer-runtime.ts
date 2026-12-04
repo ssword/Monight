@@ -647,7 +647,9 @@ export async function createEmbedPdfViewerRuntime({
     // A focal-point zoom pivots on the tapped content, which the fit may have moved.
     const pages = viewportElement.firstElementChild;
     const pagesBefore = focalPoint ? pages?.getBoundingClientRect() : undefined;
-    const pivot = focalPoint ?? readingPositionPivot(viewportElement);
+    const pivot = focalPoint
+      ? zoomAnimation.layoutPoint(focalPoint)
+      : readingPositionPivot(viewportElement);
     try {
       await commit();
     } catch (error) {
