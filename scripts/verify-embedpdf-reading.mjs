@@ -22,6 +22,26 @@ export async function verifyReading(browser, origin) {
     if (/^https?:$/.test(url.protocol) && url.origin !== origin) await route.abort();
     else await route.continue();
   });
+  // From before the Document opens (or is restored), note every frame that paints a transform
+  // on a page container: opening and restoring a zoom never animate.
+  await page.addInitScript(() => {
+    window.transformFrames = [];
+    const sample = () => {
+      for (const container of document.querySelectorAll('embedpdf-container')) {
+        const viewport = container.shadowRoot?.querySelector('.bg-bg-app[style*="overflow: auto"]');
+        const transform = viewport?.firstElementChild?.style.transform;
+        if (transform) window.transformFrames.push(transform);
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  const assertNoTransformFrames = async (label) =>
+    assert.deepEqual(
+      await page.evaluate(() => window.transformFrames),
+      [],
+      `${label} must never show a Zoom Animation transform`,
+    );
   await page.goto(`${origin}/smoke/embedpdf-reading-smoke.html`);
   await page.waitForFunction(() => document.body.dataset.status !== 'loading');
   assert.equal(
@@ -31,6 +51,8 @@ export async function verifyReading(browser, origin) {
   );
   const viewer = page.locator('.embedpdf-document-surface[data-visible="true"]');
   await viewer.locator('img[src^="blob:"]').first().waitFor({ state: 'visible' });
+  await page.waitForTimeout(500);
+  await assertNoTransformFrames('Opening a Document');
   // The Appearance popover's presets filter the page only.
   await page.click('#appearance-toggle');
   await page.getByRole('radio', { name: 'Default', exact: true }).click();
@@ -285,6 +307,32 @@ export async function verifyReading(browser, origin) {
   );
   await resetZoom();
   await page.waitForTimeout(400);
+  // From the request to the end, every painted frame shows the page between its old and final
+  // size, and no frame shows the final size early (the flash the Zoom Animation exists to remove).
+  const single = await sampleZooms(page, 'zoomIn', 1);
+  assertEasedZoom(single, 'Zoom In');
+  assertPivotEased(single, 'Zoom In');
+  await resetZoom();
+  const triple = await sampleZooms(page, 'zoomIn', 3);
+  assertEasedZoom(triple, 'Rapid Zoom Ins');
+  assertPivotEased(triple, 'Rapid Zoom Ins');
+  await resetZoom();
+  // At the end of the document the commit's re-anchor is clamped; the content still eases.
+  await page.evaluate(async () => {
+    const { reader, workspace } = window.readingSmoke;
+    await reader.dispatch({ type: 'goToPage', page: workspace.activeRenderingState().totalPages });
+    const viewport = document
+      .querySelector('.embedpdf-document-surface[data-visible="true"] embedpdf-container')
+      .shadowRoot.querySelector('.bg-bg-app[style*="overflow: auto"]');
+    viewport.scrollTop = viewport.scrollHeight;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  });
+  const clamped = await sampleZooms(page, 'zoomOut', 1);
+  assertEasedZoom(clamped, 'Zoom Out at the end of the document', -1);
+  assertPivotEased(clamped, 'Zoom Out at the end of the document');
+  await page.evaluate(() => window.readingSmoke.reader.dispatch({ type: 'goToPage', page: 1 }));
+  await resetZoom();
+  await page.waitForTimeout(400);
   // Every reader-chosen Zoom Intent animates; a restored one does not (checked above on open).
   for (const zoomIntent of [{ kind: 'fit-width' }, { kind: 'fit-page' }, { kind: 'actual-size' }]) {
     const chosen = await zoomInTransforms({ type: 'setZoomIntent', zoomIntent });
@@ -400,6 +448,8 @@ export async function verifyReading(browser, origin) {
   assert.equal(saved.activeDocumentPath, '/docs/first.pdf');
   await page.reload();
   await page.waitForFunction(() => document.body.dataset.status !== 'loading');
+  await page.waitForTimeout(800);
+  await assertNoTransformFrames('Restoring a saved zoom');
   assert.equal(
     await page.getAttribute('body', 'data-status'),
     'ready',
@@ -773,4 +823,109 @@ export async function verifyMacZoom(browser, origin) {
   } finally {
     await reader.close();
   }
+}
+
+/**
+ * Records, on every animation frame from before the zoom is requested until it settles, how big
+ * a page looks on screen (transforms included) and where the content at the top of the viewport
+ * sits. `count` zooms of `type` (zoomIn or zoomOut) are requested, 50 ms apart.
+ */
+async function sampleZooms(page, type, count) {
+  return page.evaluate(
+    async ({ type, count }) => {
+      const root = document.querySelector(
+        '.embedpdf-document-surface[data-visible="true"] embedpdf-container',
+      ).shadowRoot;
+      const viewport = root.querySelector('.bg-bg-app[style*="overflow: auto"]');
+      const pageElements = () => [
+        ...viewport.firstElementChild.querySelectorAll(
+          'div[style*="justify-content: center"] > div',
+        ),
+      ];
+      const top = viewport.getBoundingClientRect().top;
+      const index = pageElements().findIndex(
+        (element) => element.getBoundingClientRect().bottom > top,
+      );
+      const first = pageElements()[index].getBoundingClientRect();
+      const fraction = (top - first.top) / first.height;
+      const read = () => {
+        const rect = pageElements()[index].getBoundingClientRect();
+        return {
+          t: Math.round(performance.now()),
+          height: rect.height,
+          pivotY: rect.top + fraction * rect.height,
+        };
+      };
+      const frames = [read()];
+      let recording = true;
+      // Read once the frame has been painted: a message posted from the frame callback is handled
+      // after the frame's scroll, layout and paint steps, so it sees what the reader saw.
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        frames.push(read());
+        if (recording) requestAnimationFrame(() => channel.port2.postMessage(0));
+      };
+      requestAnimationFrame(() => channel.port2.postMessage(0));
+      const pending = [];
+      for (let i = 0; i < count; i += 1) {
+        pending.push(window.readingSmoke.reader.dispatch({ type }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await Promise.all(pending);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      recording = false;
+      return { frames, viewportTop: top };
+    },
+    { type, count },
+  );
+}
+
+/**
+ * From the moment of the request to the end, every painted frame shows the page between its old
+ * and its final size, never going backwards, and no single frame covers most of the change.
+ */
+function assertEasedZoom({ frames }, label, direction = 1) {
+  // Looking along the direction of the zoom, the size only grows.
+  const heights = frames.map((frame) => frame.height * direction);
+  const start = heights[0];
+  const end = heights[heights.length - 1];
+  const span = end - start;
+  const series = frames.map((frame, i) => `${frame.t}:${Math.round(heights[i])}`).join(',');
+  assert.ok(span > 20, `${label}: the zoom must change the page size (${start} to ${end})`);
+  heights.forEach((height, i) => {
+    assert.ok(
+      height >= start - 1 && height <= end + 1,
+      `${label}: frame ${i} shows height ${height}, outside ${start}..${end}: ${series}`,
+    );
+    if (i === 0) return;
+    assert.ok(height >= heights[i - 1] - 0.5, `${label}: frame ${i} went backwards: ${series}`);
+    assert.ok(
+      height - heights[i - 1] <= 0.6 * span,
+      `${label}: frame ${i} jumped most of the way at once: ${series}`,
+    );
+  });
+  assert.ok(
+    heights.filter((height) => height > start + 0.05 * span && height < end - 0.05 * span).length >=
+      3,
+    `${label}: too few in-between frames: ${series}`,
+  );
+}
+
+/** The content at the top of the viewport moves smoothly from where it was to where it ends. */
+function assertPivotEased({ frames }, label) {
+  const ys = frames.map((frame) => frame.pivotY);
+  const series = ys.map(Math.round).join(',');
+  const start = ys[0];
+  const end = ys[ys.length - 1];
+  ys.forEach((y, i) => {
+    assert.ok(
+      y >= Math.min(start, end) - 2 && y <= Math.max(start, end) + 2,
+      `${label}: frame ${i} shows the pivot content at ${y}, outside ${start}..${end}: ${series}`,
+    );
+    if (i === 0) return;
+    assert.ok(
+      Math.abs(y - end) <= Math.abs(ys[i - 1] - end) + 2,
+      `${label}: frame ${i} moved the pivot content away from where it ends: ${series}`,
+    );
+  });
 }
