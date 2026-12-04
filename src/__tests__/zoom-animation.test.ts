@@ -160,7 +160,7 @@ describe('Zoom Animation', () => {
     relayout(2);
     run.committed();
     frame(0);
-    frame(500);
+    frame(100);
     // 32 ms of a 200 ms ease-out: about half-way at most, not the end.
     expect(pageHeight()).toBeLessThan(190);
     expect(pageHeight()).toBeGreaterThan(100);

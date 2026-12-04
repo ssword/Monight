@@ -176,9 +176,11 @@ interface Run {
   /**
    * How far the easing has run, in frame time. It begins at the first frame after the commit, so
    * the first painted frame is still at the start, and a stalled frame advances it by only
-   * `MAX_FRAME_STEP_MS`.
+   * `MAX_FRAME_STEP_MS` (though never more than one duration behind the clock).
    */
   elapsedMs: number;
+  /** When the easing began (its first frame); null before. */
+  startedAt: number | null;
   /** When the last frame advanced `elapsedMs`; null until the easing begins. */
   lastFrameAt: number | null;
   shown: Shown | null;
@@ -207,12 +209,13 @@ function observePageLayout(element: HTMLElement, callback: () => void): LayoutOb
     if (records.some((record) => record.target !== element)) callback();
   });
   mutations.observe(element, { attributes: true, childList: true, subtree: true });
-  // A resize observer fires after layout, after every animation frame callback; the probe's
-  // size changes whenever a frame asks, so that it does.
+  // A resize observer fires after layout, after every animation frame callback; the probe (a
+  // Monight-owned element, outside the viewer's DOM) changes size whenever a frame asks, so
+  // that it does.
   const probe = element.ownerDocument.createElement('div');
   probe.style.cssText =
-    'position:absolute;top:0;left:0;height:1px;width:0;visibility:hidden;pointer-events:none';
-  element.append(probe);
+    'position:fixed;top:0;left:0;height:1px;width:0;visibility:hidden;pointer-events:none';
+  element.ownerDocument.body.append(probe);
   const resizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(callback);
   resizes?.observe(element);
   resizes?.observe(probe);
@@ -343,6 +346,7 @@ export function createZoomAnimation({
       layoutChanged: false,
       committed: false,
       elapsedMs: 0,
+      startedAt: null,
       lastFrameAt: null,
       shown: null,
       frame: null,
@@ -364,8 +368,12 @@ export function createZoomAnimation({
       run.frame = null;
       if (run.committed) {
         const at = now();
-        if (run.lastFrameAt !== null) {
-          run.elapsedMs += Math.min(at - run.lastFrameAt, MAX_FRAME_STEP_MS);
+        if (run.lastFrameAt !== null && run.startedAt !== null) {
+          const stepped = run.elapsedMs + Math.min(at - run.lastFrameAt, MAX_FRAME_STEP_MS);
+          // Slow frames stretch the easing, but by one duration at most.
+          run.elapsedMs = Math.max(stepped, at - run.startedAt - durationMs);
+        } else {
+          run.startedAt = at;
         }
         run.lastFrameAt = at;
       }
