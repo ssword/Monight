@@ -3232,6 +3232,30 @@ describe('Reader Actions', () => {
     expect(reader.snapshot().documents[0].visualState?.zoomIntent).toEqual({ kind: 'fit-width' });
   });
 
+  it('presents Smart Zoom as a Zoom Animation around its focal point, in both directions', async () => {
+    const applyZoomIntent = vi.fn(async (_filePath: string, zoomIntent: ZoomIntent) => zoomIntent);
+    const reader = createReaderActions({
+      initialSession: INITIAL_SESSION,
+      projection: { activateDocument: vi.fn(), goToReadingPosition: vi.fn(), applyZoomIntent },
+      persist: vi.fn(),
+    });
+
+    await reader.dispatch({ type: 'smartZoom', focalPoint: { x: 30, y: 40 } });
+    await reader.dispatch({ type: 'smartZoom', focalPoint: { x: 50, y: 60 } });
+
+    const calls = applyZoomIntent.mock.calls as unknown as [
+      string,
+      ZoomIntent,
+      { animate?: boolean; focalPoint?: unknown },
+    ][];
+    expect(calls.map((call) => [call[2].animate, call[2].focalPoint])).toEqual([
+      [true, { x: 30, y: 40 }],
+      [true, { x: 50, y: 60 }],
+    ]);
+    expect(calls[0]?.[1]).toEqual({ kind: 'fit-width' });
+    expect(calls[1]?.[1]).not.toEqual({ kind: 'fit-width' });
+  });
+
   it('routes view mode and visual filters without admitting transient reader state', async () => {
     const applyViewMode = vi.fn(async () => undefined);
     const applyFilterSettings = vi.fn(async () => undefined);

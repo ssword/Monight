@@ -41,6 +41,29 @@ export function zoomAnimationTransform({
   };
 }
 
+interface LayoutBounds {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Where the content that sat at `point` in the `before` layout sits in the `after` layout,
+ * assuming the layout scaled uniformly. This is the pivot's new position for a focal-point zoom.
+ */
+export function contentPointAfter(
+  point: ScreenPoint,
+  before: LayoutBounds,
+  after: LayoutBounds,
+): ScreenPoint {
+  if (before.width === 0 || before.height === 0) return point;
+  return {
+    x: after.left + ((point.x - before.left) / before.width) * after.width,
+    y: after.top + ((point.y - before.top) / before.height) * after.height,
+  };
+}
+
 export const ZOOM_ANIMATION_DURATION_MS = 200;
 
 /** Where the reader's place sits in the viewport: horizontally centred, at the top. */

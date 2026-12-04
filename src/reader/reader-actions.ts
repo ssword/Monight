@@ -2052,7 +2052,7 @@ export function createReaderActions({
                   filePath,
                   requestedZoomIntent,
                   action.type === 'smartZoom'
-                    ? { ...projectionOptions, focalPoint: action.focalPoint }
+                    ? { ...projectionOptions, focalPoint: action.focalPoint, animate: true }
                     : projectionOptions,
                 );
                 return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
