@@ -139,10 +139,12 @@ export interface ReaderActionOptions {
  * How a zoom change is presented: it may keep the content under a viewport point in place,
  * and may play a Zoom Animation (ADR 0006). Both are presentation only.
  */
-export interface ZoomIntentOptions extends ReaderActionOptions {
+export interface ZoomPresentationOptions {
   readonly focalPoint?: ViewportPoint;
   readonly animate?: boolean;
 }
+
+export interface ZoomIntentOptions extends ReaderActionOptions, ZoomPresentationOptions {}
 
 export type ReaderAction =
   | {
@@ -162,7 +164,9 @@ export type ReaderAction =
   | { type: 'goToNextPage'; filePath?: string }
   | { type: 'goToPreviousPage'; filePath?: string }
   | { type: 'settleReadingPosition'; filePath: string; readingPosition: ReadingPosition }
-  // `instant` marks a zoom the reader did not choose here (e.g. a pinch notification): no Zoom Animation.
+  // Every reader-chosen zoom animates (ADR 0006), so new reader inputs animate by default and
+  // `instant` is the opt-out. It marks a zoom the viewer has already presented itself (the
+  // pinch zoom-change notification reports a zoom that is already on screen): no Zoom Animation.
   | { type: 'setZoomIntent'; zoomIntent: ZoomIntent; filePath?: string; instant?: boolean }
   /** Two-finger double tap (macOS). The focal point is in viewport CSS pixels, top-left origin. */
   | { type: 'smartZoom'; focalPoint: ViewportPoint; filePath?: string }
@@ -375,6 +379,22 @@ function createDefaultVisualState(): ReadingSessionVisualState {
     zoomIntent: { kind: 'manual', scale: 1 },
     viewMode: 'single',
   };
+}
+
+/** A reader-chosen zoom plays a Zoom Animation (ADR 0006). */
+function animated(options: ReaderActionOptions): ZoomIntentOptions {
+  return { ...options, animate: true };
+}
+
+/** How a `setZoomIntent` or `smartZoom` is presented: Smart Zoom pivots on its focal point. */
+function zoomPresentation(
+  options: ReaderActionOptions,
+  action:
+    | { type: 'smartZoom'; focalPoint: ViewportPoint }
+    | { type: 'setZoomIntent'; instant?: boolean },
+): ZoomIntentOptions {
+  if (action.type === 'smartZoom') return { ...animated(options), focalPoint: action.focalPoint };
+  return action.instant ? options : animated(options);
 }
 
 function validZoomIntent(zoomIntent: ZoomIntent): boolean {
@@ -2052,11 +2072,7 @@ export function createReaderActions({
                 const zoomIntent = await projection.applyZoomIntent(
                   filePath,
                   requestedZoomIntent,
-                  action.type === 'smartZoom'
-                    ? { ...projectionOptions, focalPoint: action.focalPoint, animate: true }
-                    : action.instant
-                      ? projectionOptions
-                      : { ...projectionOptions, animate: true },
+                  zoomPresentation(projectionOptions, action),
                 );
                 return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
               },
@@ -2077,7 +2093,7 @@ export function createReaderActions({
               const zoomIntent = await projection.applyRelativeZoom(
                 filePath,
                 action.type === 'zoomIn' ? 'in' : 'out',
-                { ...projectionOptions, animate: true },
+                animated(projectionOptions),
               );
               return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
             },

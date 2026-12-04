@@ -6,17 +6,13 @@ import {
   type AnnotationDisplayName,
   DEFAULT_ANNOTATION_DISPLAY_NAME,
 } from '../reader/native-pdf-editing';
-import type { ReaderActionOptions, ZoomIntentOptions } from '../reader/reader-actions';
+import type { ReaderActionOptions } from '../reader/reader-actions';
 import type {
   ActualSizeDisplay,
   DocumentSurface,
   DocumentSurfaceFactory,
 } from './document-workspace';
-import {
-  createEmbedPdfViewerRuntime,
-  type EmbedPdfViewerRuntime,
-  type ZoomPresentation,
-} from './embedpdf-viewer-runtime';
+import { createEmbedPdfViewerRuntime, type EmbedPdfViewerRuntime } from './embedpdf-viewer-runtime';
 
 type EmbedPdfViewerFactory = typeof createEmbedPdfViewerRuntime;
 
@@ -106,10 +102,6 @@ export function createEmbedPdfDocumentSurfaceFactory({
       Boolean(openedViewer.editing && !openedViewer.editing.state().readOnlyReason);
     const project = (work: () => Promise<void>, options?: ReaderActionOptions): Promise<void> =>
       destroyPromise || options?.isCancelled?.() ? Promise.resolve() : work();
-    const zoomPresentation = (options?: ZoomIntentOptions): ZoomPresentation => ({
-      ...(options?.focalPoint ? { focalPoint: options.focalPoint } : {}),
-      ...(options?.animate ? { animate: true } : {}),
-    });
     const rendering: DocumentRendering = {
       getState(): DocumentRenderingState {
         return {
@@ -144,13 +136,12 @@ export function createEmbedPdfDocumentSurfaceFactory({
       goToReadingPosition: (position, options) =>
         project(() => openedViewer.goToReadingPosition(position), options),
       setZoomIntent: (intent, options) =>
-        project(() => openedViewer.setZoomIntent(intent, zoomPresentation(options)), options),
-      zoomIn: (options) => project(() => openedViewer.zoomIn(zoomPresentation(options)), options),
-      zoomOut: (options) => project(() => openedViewer.zoomOut(zoomPresentation(options)), options),
+        project(() => openedViewer.setZoomIntent(intent, options), options),
+      zoomIn: (options) => project(() => openedViewer.zoomIn(options), options),
+      zoomOut: (options) => project(() => openedViewer.zoomOut(options), options),
       setViewMode: (viewMode, options) =>
         project(() => openedViewer.setViewMode(viewMode), options),
-      fitToPage: (options) =>
-        project(() => openedViewer.fitToPage(zoomPresentation(options)), options),
+      fitToPage: (options) => project(() => openedViewer.fitToPage(), options),
       applyFilter: (filterCss, options) => {
         if (!destroyPromise && !options?.isCancelled?.()) openedViewer.applyFilter(filterCss);
       },

@@ -3,7 +3,7 @@ import { chromium, webkit } from 'playwright';
 import { verifyAnnotations } from './verify-embedpdf-annotations.mjs';
 import { verifyExternalReaders } from './verify-embedpdf-external-readers.mjs';
 import { verifyNavigation } from './verify-embedpdf-navigation.mjs';
-import { verifyReading } from './verify-embedpdf-reading.mjs';
+import { verifyReading, verifyReadingSession } from './verify-embedpdf-reading.mjs';
 import { verifyScrolling } from './verify-embedpdf-scrolling.mjs';
 import { verifyTextMarkups } from './verify-embedpdf-text-markups.mjs';
 import { verifyExternalOpen } from './verify-external-open.mjs';
@@ -255,6 +255,7 @@ try {
   try {
     await verifyReaderChromeLayout(webkitBrowser, origin);
     await verifyScrolling(webkitBrowser, origin);
+    await verifyReadingSession(webkitBrowser, origin);
     await verifyTextMarkups(await webkitBrowser.newPage(), origin);
   } finally {
     await webkitBrowser.close();
