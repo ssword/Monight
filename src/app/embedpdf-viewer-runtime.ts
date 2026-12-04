@@ -636,13 +636,25 @@ export async function createEmbedPdfViewerRuntime({
     { animate }: ZoomPresentation | undefined = {},
     commit: () => Promise<void>,
   ): Promise<void> => {
-    zoomAnimation.finish();
     const viewportElement = shadowRoot.querySelector(EMBEDPDF_VIEWPORT_SELECTOR);
-    if (!animate || !viewportElement) return commit();
+    if (!animate || !viewportElement) {
+      zoomAnimation.finish();
+      return commit();
+    }
+    // A running animation keeps showing what is on screen; `play` retargets it.
+    zoomAnimation.hold();
     const fromScale = zoomScope.getState().currentZoomLevel;
     const pivot = readingPositionPivot(viewportElement);
-    await commit();
-    if (destroyed || target.dataset.visible !== 'true') return;
+    try {
+      await commit();
+    } catch (error) {
+      zoomAnimation.finish();
+      throw error;
+    }
+    if (destroyed || target.dataset.visible !== 'true') {
+      zoomAnimation.finish();
+      return;
+    }
     zoomAnimation.play({
       fromScale,
       toScale: zoomScope.getState().currentZoomLevel,
