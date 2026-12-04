@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { contentPointAfter, zoomAnimationTransform } from '../app/zoom-animation';
+import {
+  contentPointAt,
+  contentPointPosition,
+  type ZoomGeometry,
+  zoomAnimationTransform,
+} from '../app/zoom-animation';
 
-const pivot = { x: 400, y: 100 };
-const zoom = { fromScale: 1, toScale: 2, pivotBefore: pivot, pivotAfter: pivot };
-
-// The transform's origin is the pivot's new position; a point p of the new layout lands at
+// The transform's origin is the pivot's live position; a point p of the live layout lands at
 // origin + translate + scale * (p - origin).
 const place = (
   t: ReturnType<typeof zoomAnimationTransform>,
@@ -16,74 +18,97 @@ const place = (
 });
 
 describe('zoomAnimationTransform', () => {
+  const live = { x: 400, y: 100 };
+  const from = { scale: 1, position: live };
+
   it('shows the old size around the pivot at progress 0', () => {
-    const t = zoomAnimationTransform({ ...zoom, progress: 0 });
+    const t = zoomAnimationTransform({
+      from,
+      liveScale: 2,
+      livePosition: live,
+      progress: 0,
+    });
     expect(t.scale).toBe(0.5);
-    // A point 200px right of the pivot in the new layout was 100px right of it in the old one.
-    expect(place(t, pivot, { x: 600, y: 100 })).toEqual({ x: 500, y: 100 });
+    // A point 200px right of the pivot in the live layout was 100px right of it in the old one.
+    expect(place(t, live, { x: 600, y: 100 })).toEqual({ x: 500, y: 100 });
   });
 
   it('is the identity at progress 1', () => {
-    expect(zoomAnimationTransform({ ...zoom, progress: 1 })).toEqual({
-      scale: 1,
-      translateX: 0,
-      translateY: 0,
-    });
+    expect(zoomAnimationTransform({ from, liveScale: 2, livePosition: live, progress: 1 })).toEqual(
+      { scale: 1, translateX: 0, translateY: 0 },
+    );
   });
 
-  it('keeps the pivot fixed on every frame', () => {
-    for (const progress of [0, 0.25, 0.5, 0.9, 1]) {
-      const t = zoomAnimationTransform({ ...zoom, progress });
-      expect(place(t, pivot, pivot)).toEqual(pivot);
-    }
-  });
-
-  it('moves the pivot from its old to its new position when the layout moved it', () => {
-    const moved = { ...zoom, pivotBefore: { x: 400, y: 160 } };
+  it('shows the pivot at a position and scale eased between what the reader saw and the live layout', () => {
+    const seen = { scale: 1, position: { x: 400, y: 160 } };
     const at = (progress: number) =>
-      place(zoomAnimationTransform({ ...moved, progress }), pivot, pivot);
-    expect(at(0)).toEqual({ x: 400, y: 160 });
-    expect(at(1)).toEqual({ x: 400, y: 100 });
+      zoomAnimationTransform({ from: seen, liveScale: 3, livePosition: live, progress });
+    // The pivot sits where the reader saw it, then eases to where the layout puts it.
+    expect(place(at(0), live, live)).toEqual({ x: 400, y: 160 });
+    expect(place(at(0.5), live, live)).toEqual({ x: 400, y: 130 });
+    expect(place(at(1), live, live)).toEqual({ x: 400, y: 100 });
+    // And the displayed scale eases from 1 to the live 3.
+    expect(at(0.5).scale * 3).toBe(2);
+  });
+
+  it('follows the live layout: the same progress puts the pivot at the same eased place wherever the layout moved it', () => {
+    const seen = { scale: 1, position: { x: 400, y: 160 } };
+    const moved = { x: 400, y: 40 };
+    const t = zoomAnimationTransform({
+      from: seen,
+      liveScale: 2,
+      livePosition: moved,
+      progress: 0.5,
+    });
+    expect(place(t, moved, moved)).toEqual({ x: 400, y: 100 });
   });
 });
 
-describe('contentPointAfter', () => {
-  const rect = (left: number, top: number, width: number, height: number) => ({
-    left,
-    top,
-    width,
-    height,
+describe('content points', () => {
+  // Three pages 100 tall and 80 wide at `scale`, 10 apart, the first starting at `top`.
+  const pagesAt = (scale: number, top: number): ZoomGeometry => ({
+    scale: () => scale,
+    pageCount: () => 3,
+    pageBounds: (index) =>
+      index > 2
+        ? null
+        : {
+            left: 20,
+            top: top + index * (100 * scale + 10),
+            width: 80 * scale,
+            height: 100 * scale,
+          },
   });
 
-  it('keeps the tapped content under the pointer at the start, wherever the fit put it', () => {
-    const focal = { x: 300, y: 500 };
-    // The pages doubled in size and the fit re-centred them horizontally.
-    const pivotAfter = contentPointAfter(
-      focal,
-      rect(100, -200, 400, 1200),
-      rect(0, -900, 800, 2400),
-    );
-    expect(pivotAfter.x).toBeCloseTo(400);
-    expect(pivotAfter.y).toBeCloseTo(500);
-
-    const t = zoomAnimationTransform({
-      fromScale: 1,
-      toScale: 2,
-      pivotBefore: focal,
-      pivotAfter,
-      progress: 0,
-    });
-    const shown = place(t, pivotAfter, pivotAfter);
-    expect(shown.x).toBeCloseTo(focal.x);
-    expect(shown.y).toBeCloseTo(focal.y);
+  it('finds the page under a point and where on it', () => {
+    const content = contentPointAt(pagesAt(1, 0), { x: 60, y: 160 });
+    expect(content).toEqual({ pageIndex: 1, fractionX: 0.5, fractionY: 0.5 });
   });
 
-  it('follows the content when the layout moved it vertically', () => {
-    const pivotAfter = contentPointAfter(
-      { x: 250, y: 100 },
-      rect(0, 0, 500, 1000),
-      rect(0, -300, 1000, 2000),
-    );
-    expect(pivotAfter).toEqual({ x: 500, y: -100 });
+  it('takes the nearest page for a point in the gap or the margin', () => {
+    expect(contentPointAt(pagesAt(1, 0), { x: 0, y: -30 })?.pageIndex).toBe(0);
+    expect(contentPointAt(pagesAt(1, 0), { x: 60, y: 103 })?.pageIndex).toBe(0);
+    expect(contentPointAt(pagesAt(1, 0), { x: 60, y: 900 })?.pageIndex).toBe(2);
+  });
+
+  it('keeps the point on its page when the layout scales unevenly (page gaps do not scale)', () => {
+    const content = contentPointAt(pagesAt(1, 0), { x: 60, y: 245 });
+    expect(content?.pageIndex).toBe(2);
+    // At 3x the second page's gaps are still 10px, so a uniform scale of the container would
+    // miss; the content point follows the page.
+    const position = contentPointPosition(pagesAt(3, 0), content as NonNullable<typeof content>);
+    expect(position).toEqual({ x: 20 + 0.5 * 240, y: 2 * 310 + 0.25 * 300 });
+  });
+
+  it('is unavailable without pages', () => {
+    expect(
+      contentPointAt(
+        { scale: () => 1, pageCount: () => 0, pageBounds: () => null },
+        { x: 0, y: 0 },
+      ),
+    ).toBeNull();
+    expect(
+      contentPointPosition(pagesAt(1, 0), { pageIndex: 9, fractionX: 0, fractionY: 0 }),
+    ).toBeNull();
   });
 });

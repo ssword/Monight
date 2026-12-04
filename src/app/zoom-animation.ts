@@ -1,7 +1,4 @@
-export interface ScreenPoint {
-  readonly x: number;
-  readonly y: number;
-}
+import type { ViewportPoint } from '../reader/reader-actions';
 
 export interface ZoomAnimationTransform {
   readonly scale: number;
@@ -10,64 +7,108 @@ export interface ZoomAnimationTransform {
 }
 
 export interface ZoomAnimationTransformInput {
-  /** Scale shown before the zoom, and the one the viewer has committed to. */
-  readonly fromScale: number;
-  readonly toScale: number;
-  /** Where the pivot content sat on screen before and after the committed zoom. */
-  readonly pivotBefore: ScreenPoint;
-  readonly pivotAfter: ScreenPoint;
-  /** 0 shows the old on-screen size and position; 1 is the identity. */
+  /** What the reader saw when the zoom was requested (or retargeted): scale and pivot position. */
+  readonly from: { readonly scale: number; readonly position: ViewportPoint };
+  /** The live layout's scale and where the pivot content sits in it (no transform applied). */
+  readonly liveScale: number;
+  readonly livePosition: ViewportPoint;
+  /** 0 shows `from`; 1 shows the live layout as it is. */
   readonly progress: number;
 }
 
 /**
- * The transform that makes the committed layout look like an earlier on-screen size.
- * Apply it with `transform-origin` at the pivot's new position:
- * `translate(translateX, translateY) scale(scale)`.
+ * The transform that makes the live layout look like it is part-way from what the reader saw to
+ * where the layout is. Apply it with `transform-origin` at `livePosition`:
+ * `translate(translateX, translateY) scale(scale)`. The pivot content appears at a position and
+ * scale eased between `from` and the live layout, however the live layout moves meanwhile.
  */
 export function zoomAnimationTransform({
-  fromScale,
-  toScale,
-  pivotBefore,
-  pivotAfter,
+  from,
+  liveScale,
+  livePosition,
   progress,
 }: ZoomAnimationTransformInput): ZoomAnimationTransform {
   if (progress >= 1) return { scale: 1, translateX: 0, translateY: 0 };
   const remaining = 1 - progress;
+  const shownScale = from.scale + (liveScale - from.scale) * progress;
   return {
-    scale: 1 + (fromScale / toScale - 1) * remaining,
-    translateX: (pivotBefore.x - pivotAfter.x) * remaining,
-    translateY: (pivotBefore.y - pivotAfter.y) * remaining,
+    scale: shownScale / liveScale,
+    translateX: (from.position.x - livePosition.x) * remaining,
+    translateY: (from.position.y - livePosition.y) * remaining,
   };
 }
 
-interface LayoutBounds {
+export interface LayoutBounds {
   readonly left: number;
   readonly top: number;
   readonly width: number;
   readonly height: number;
 }
 
-/**
- * Where the content that sat at `point` in the `before` layout sits in the `after` layout,
- * assuming the layout scaled uniformly. This is the pivot's new position for a focal-point zoom.
- */
-export function contentPointAfter(
-  point: ScreenPoint,
-  before: LayoutBounds,
-  after: LayoutBounds,
-): ScreenPoint {
-  if (before.width === 0 || before.height === 0) return point;
+/** A place in the document that stays put as the layout is zoomed: a page and a point on it. */
+export interface ContentPoint {
+  readonly pageIndex: number;
+  /** Position within the page's bounds, 0 to 1 (or outside, for the margin around it). */
+  readonly fractionX: number;
+  readonly fractionY: number;
+}
+
+/** The live layout, as the page container shows it with no transform applied. */
+export interface ZoomGeometry {
+  /** The scale the layout is at now. */
+  scale(): number;
+  pageCount(): number;
+  /** Where a page sits on screen; null when it is not laid out. */
+  pageBounds(pageIndex: number): LayoutBounds | null;
+}
+
+/** The content at a screen point of the live layout: the nearest page, and the point on it. */
+export function contentPointAt(geometry: ZoomGeometry, point: ViewportPoint): ContentPoint | null {
+  let nearest: { pageIndex: number; bounds: LayoutBounds; distance: number } | null = null;
+  for (let pageIndex = 0; pageIndex < geometry.pageCount(); pageIndex += 1) {
+    const bounds = geometry.pageBounds(pageIndex);
+    if (!bounds || bounds.width === 0 || bounds.height === 0) continue;
+    const distance =
+      Math.max(bounds.top - point.y, 0, point.y - (bounds.top + bounds.height)) +
+      Math.max(bounds.left - point.x, 0, point.x - (bounds.left + bounds.width));
+    if (!nearest || distance < nearest.distance) nearest = { pageIndex, bounds, distance };
+    if (distance === 0) break;
+  }
+  if (!nearest) return null;
+  const { bounds, pageIndex } = nearest;
   return {
-    x: after.left + ((point.x - before.left) / before.width) * after.width,
-    y: after.top + ((point.y - before.top) / before.height) * after.height,
+    pageIndex,
+    fractionX: (point.x - bounds.left) / bounds.width,
+    fractionY: (point.y - bounds.top) / bounds.height,
+  };
+}
+
+/** Where a content point sits on screen in the live layout. */
+export function contentPointPosition(
+  geometry: ZoomGeometry,
+  content: ContentPoint,
+): ViewportPoint | null {
+  const bounds = geometry.pageBounds(content.pageIndex);
+  if (!bounds) return null;
+  return {
+    x: bounds.left + content.fractionX * bounds.width,
+    y: bounds.top + content.fractionY * bounds.height,
   };
 }
 
 export const ZOOM_ANIMATION_DURATION_MS = 200;
 
+/**
+ * The page container that holds the laid-out pages and gets the transform: the scrolling
+ * viewport's only child.
+ */
+export function pageContainerOf(viewport: Element | null): HTMLElement | null {
+  const container = viewport?.firstElementChild;
+  return container instanceof HTMLElement ? container : null;
+}
+
 /** Where the reader's place sits in the viewport: horizontally centred, at the top. */
-export function readingPositionPivot(viewport: Element): ScreenPoint {
+export function readingPositionPivot(viewport: Element): ViewportPoint {
   const bounds = viewport.getBoundingClientRect();
   return { x: bounds.left + bounds.width / 2, y: bounds.top };
 }
@@ -75,171 +116,296 @@ export function readingPositionPivot(viewport: Element): ScreenPoint {
 export interface ZoomAnimationOptions {
   /** The scrolling viewport; its first child is the page container that gets the transform. */
   readonly viewport: () => Element | null;
+  readonly geometry: ZoomGeometry;
   readonly now?: () => number;
   readonly requestFrame?: (callback: () => void) => number;
   readonly cancelFrame?: (handle: number) => void;
-  /** Read at the start of each play. */
+  /** Read at the start of each zoom. */
   readonly prefersReducedMotion?: () => boolean;
   readonly durationMs?: number;
+  /** Watches the page container for layout changes; see `LayoutObserver`. */
+  readonly observeLayout?: (element: HTMLElement, callback: () => void) => LayoutObserver;
 }
 
-export interface ZoomAnimationPlay {
-  readonly fromScale: number;
-  readonly toScale: number;
-  /** Screen position of the content that stays still, before the committed zoom. */
-  readonly pivot: ScreenPoint;
-  /** Where that content sits after the committed zoom; defaults to `pivot`. */
-  readonly pivotAfter?: ScreenPoint;
+/** One zoom's hold on the animation; it does nothing once the animation was retargeted or ended. */
+export interface ZoomAnimationRun {
+  /** The zoom has been applied to the layout; the animation may now end when its time is up. */
+  committed(): void;
+  /** The zoom failed or was dropped: end the animation. */
+  cancel(): void;
 }
 
 export interface ZoomAnimation {
   /**
-   * Plays after the zoom is committed: the layout is already at `toScale`, and a transform
-   * eases it from the old on-screen size to none.
+   * Call when a zoom is requested, before it is applied. From here until it ends, every frame
+   * shows the pivot content eased between what the reader sees now (a running animation's
+   * transform included) and where the layout puts it, however the layout moves meanwhile.
+   * `pivot` is a position as the reader sees it on screen.
    */
-  play(zoom: ZoomAnimationPlay): void;
+  begin(pivot: ViewportPoint): ZoomAnimationRun;
   /** Ends a running animation at once, leaving no transform. */
   finish(): void;
-  /**
-   * Call just before committing a zoom that may retarget a running animation: the animation
-   * stops advancing but keeps showing what is on screen, and the next `play` continues from
-   * there instead of from the old size. `finish` (or a reader input) still ends it.
-   */
-  hold(): void;
-  /**
-   * While held, maps a point as the reader sees it on screen to where that content sits in the
-   * committed layout (the held transform is not applied, so layout can be measured).
-   */
-  layoutPoint(point: ScreenPoint): ScreenPoint;
 }
 
 const easeOut = (t: number): number => 1 - (1 - t) ** 3;
 
 const INTERRUPTING_INPUTS = ['wheel', 'pointerdown', 'touchstart'] as const;
+const SCROLL_KEYS = new Set([' ', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown']);
+const SCALE_EPSILON = 1e-9;
+/** A frame that stalls (a long task) still moves the easing along by about two frames at most. */
+const MAX_FRAME_STEP_MS = 32;
+const NO_RUN: ZoomAnimationRun = { committed: () => {}, cancel: () => {} };
+
+/** What is on screen: the transform, and the layout position it pivots on. */
+interface Shown {
+  readonly transform: ZoomAnimationTransform;
+  readonly origin: ViewportPoint;
+}
+
+interface Run {
+  readonly pageContainer: HTMLElement;
+  readonly content: ContentPoint;
+  /** What the reader saw when this zoom was requested. */
+  readonly from: { readonly scale: number; readonly position: ViewportPoint };
+  /** The layout scale when requested; a different one means the zoom has reached the layout. */
+  readonly requestedAtScale: number;
+  /** The layout has reached the new scale (the zoom may still be settling). */
+  layoutChanged: boolean;
+  /** The zoom has been fully applied, re-anchor included; only now does the easing run. */
+  committed: boolean;
+  /**
+   * How far the easing has run, in frame time. It begins at the first frame after the commit, so
+   * the first painted frame is still at the start, and a stalled frame advances it by only
+   * `MAX_FRAME_STEP_MS`.
+   */
+  elapsedMs: number;
+  /** When the last frame advanced `elapsedMs`; null until the easing begins. */
+  lastFrameAt: number | null;
+  shown: Shown | null;
+  frame: number | null;
+  detach: () => void;
+}
+
+export interface LayoutObserver {
+  stop(): void;
+  /**
+   * Asks for the callback once more after this frame's other work (animation frame callbacks,
+   * layout), before it is painted. Programmatic scrolling can land in that other work, and a
+   * scroll event only follows in the next frame.
+   */
+  afterFrame(): void;
+}
+
+/**
+ * Calls `callback` as soon as the page container's content changes (a DOM mutation, which runs
+ * before any other task or frame), and whenever its size changes or a frame asks for it
+ * (`afterFrame`), both before the next paint. The container's own style, which the animation
+ * writes, is not a change.
+ */
+function observePageLayout(element: HTMLElement, callback: () => void): LayoutObserver {
+  const mutations = new MutationObserver((records) => {
+    if (records.some((record) => record.target !== element)) callback();
+  });
+  mutations.observe(element, { attributes: true, childList: true, subtree: true });
+  // A resize observer fires after layout, after every animation frame callback; the probe's
+  // size changes whenever a frame asks, so that it does.
+  const probe = element.ownerDocument.createElement('div');
+  probe.style.cssText =
+    'position:absolute;top:0;left:0;height:1px;width:0;visibility:hidden;pointer-events:none';
+  element.append(probe);
+  const resizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(callback);
+  resizes?.observe(element);
+  resizes?.observe(probe);
+  let wide = false;
+  return {
+    stop: () => {
+      mutations.disconnect();
+      resizes?.disconnect();
+      probe.remove();
+    },
+    afterFrame: () => {
+      wide = !wide;
+      probe.style.width = wide ? '1px' : '0';
+    },
+  };
+}
+
+const isIdentity = ({ scale, translateX, translateY }: ZoomAnimationTransform): boolean =>
+  Math.abs(scale - 1) < 1e-6 && Math.abs(translateX) < 1e-3 && Math.abs(translateY) < 1e-3;
+
+/** The layout position of a point the reader sees under `shown`. */
+const layoutPointUnder = (shown: Shown, point: ViewportPoint): ViewportPoint => {
+  const { transform: t, origin } = shown;
+  return {
+    x: origin.x + (point.x - origin.x - t.translateX) / t.scale,
+    y: origin.y + (point.y - origin.y - t.translateY) / t.scale,
+  };
+};
 
 export function createZoomAnimation({
   viewport,
+  geometry,
   now = () => performance.now(),
   requestFrame = (callback) => requestAnimationFrame(callback),
   cancelFrame = (handle) => cancelAnimationFrame(handle),
   prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   durationMs = ZOOM_ANIMATION_DURATION_MS,
+  observeLayout = observePageLayout,
 }: ZoomAnimationOptions): ZoomAnimation {
-  let end: (() => void) | null = null;
-  // The transform last put on screen, and the origin it was applied with.
-  let onScreen: { transform: ZoomAnimationTransform; origin: ScreenPoint } | null = null;
-  let held = false;
-  let pagesElement: HTMLElement | null = null;
-  let stopFrames: (() => void) | null = null;
+  let current: Run | null = null;
 
-  const finish = (): void => end?.();
+  const clearTransform = (pageContainer: HTMLElement): void => {
+    pageContainer.style.transform = '';
+    pageContainer.style.transformOrigin = '';
+  };
 
-  const hold = (): void => {
-    if (!end) return;
-    held = true;
-    stopFrames?.();
-    // Measuring (and the commit) happens against the plain layout; `play` shows the transform again.
-    if (pagesElement) {
-      pagesElement.style.transform = '';
-      pagesElement.style.transformOrigin = '';
+  /** Runs `read` against the live layout: the transform is off while it runs, and not painted off. */
+  const measureLive = <T>(pageContainer: HTMLElement, read: () => T): T => {
+    const { transform, transformOrigin } = pageContainer.style;
+    clearTransform(pageContainer);
+    try {
+      return read();
+    } finally {
+      pageContainer.style.transform = transform;
+      pageContainer.style.transformOrigin = transformOrigin;
     }
   };
 
-  const layoutPoint = (point: ScreenPoint): ScreenPoint => {
-    if (!held || !onScreen) return point;
-    const { transform: t, origin } = onScreen;
-    return {
-      x: origin.x + (point.x - origin.x - t.translateX) / t.scale,
-      y: origin.y + (point.y - origin.y - t.translateY) / t.scale,
-    };
+  const finish = (): void => {
+    const run = current;
+    if (!run) return;
+    current = null;
+    if (run.frame !== null) cancelFrame(run.frame);
+    run.detach();
+    clearTransform(run.pageContainer);
   };
 
-  const play = (requested: ZoomAnimationPlay): void => {
-    // A retarget: the transform on screen now becomes the starting point against the new layout.
-    const carried = held ? onScreen : null;
-    finish();
-    let zoom = requested;
-    if (carried) {
-      const { transform: t, origin } = carried;
-      zoom = {
-        ...requested,
-        fromScale: requested.fromScale * t.scale,
-        pivot: {
-          x: t.scale * requested.pivot.x + origin.x * (1 - t.scale) + t.translateX,
-          y: t.scale * requested.pivot.y + origin.y * (1 - t.scale) + t.translateY,
-        },
-      };
+  /** Puts on screen what this moment of the animation looks like, from the live layout. */
+  const update = (run: Run): void => {
+    const live = measureLive(run.pageContainer, () => {
+      const position = contentPointPosition(geometry, run.content);
+      if (!position) return null;
+      const bounds = run.pageContainer.getBoundingClientRect();
+      return { scale: geometry.scale(), position, left: bounds.left, top: bounds.top };
+    });
+    if (!live) return;
+    if (Math.abs(live.scale - run.requestedAtScale) > SCALE_EPSILON) run.layoutChanged = true;
+    const elapsed = run.elapsedMs / durationMs;
+    if (elapsed >= 1 && run.committed) {
+      finish();
+      return;
     }
+    const transform = zoomAnimationTransform({
+      from: run.from,
+      liveScale: live.scale,
+      livePosition: live.position,
+      progress: easeOut(Math.min(Math.max(elapsed, 0), 1)),
+    });
+    run.shown = { transform, origin: live.position };
+    if (isIdentity(transform)) {
+      clearTransform(run.pageContainer);
+      return;
+    }
+    run.pageContainer.style.transformOrigin = `${live.position.x - live.left}px ${live.position.y - live.top}px`;
+    run.pageContainer.style.transform = `translate(${transform.translateX}px, ${transform.translateY}px) scale(${transform.scale})`;
+  };
+
+  const begin = (pivot: ViewportPoint): ZoomAnimationRun => {
     const viewportElement = viewport();
-    const pages = viewportElement?.firstElementChild;
-    if (!viewportElement || !(pages instanceof HTMLElement)) return;
-    if (zoom.fromScale === zoom.toScale || prefersReducedMotion()) return;
-
-    const pivotAfter = zoom.pivotAfter ?? zoom.pivot;
-    const bounds = pages.getBoundingClientRect();
-    pages.style.transformOrigin = `${pivotAfter.x - bounds.left}px ${pivotAfter.y - bounds.top}px`;
-    const start = now();
-    const origin = pivotAfter;
-    pagesElement = pages;
-    const scrollOrigin = { top: viewportElement.scrollTop, left: viewportElement.scrollLeft };
-    let frame: number | null = null;
-
-    const apply = (progress: number): void => {
-      const t = zoomAnimationTransform({
-        fromScale: zoom.fromScale,
-        toScale: zoom.toScale,
-        pivotBefore: zoom.pivot,
-        pivotAfter,
-        progress,
-      });
-      onScreen = { transform: t, origin };
-      pages.style.transform = `translate(${t.translateX}px, ${t.translateY}px) scale(${t.scale})`;
+    const pageContainer = pageContainerOf(viewportElement);
+    if (!(viewportElement instanceof HTMLElement) || !pageContainer || prefersReducedMotion()) {
+      finish();
+      return NO_RUN;
+    }
+    // A retarget starts from what is on screen now, transform included.
+    const previous = current?.pageContainer === pageContainer ? current : null;
+    if (current && !previous) finish();
+    const shown = previous?.shown ?? null;
+    const layoutPivot = shown ? layoutPointUnder(shown, pivot) : pivot;
+    const start = measureLive(pageContainer, () => ({
+      content: contentPointAt(geometry, layoutPivot),
+      scale: geometry.scale(),
+    }));
+    if (!start.content) {
+      finish();
+      return NO_RUN;
+    }
+    if (previous) {
+      current = null;
+      if (previous.frame !== null) cancelFrame(previous.frame);
+      previous.detach();
+    }
+    const run: Run = {
+      pageContainer,
+      content: start.content,
+      from: { scale: start.scale * (shown?.transform.scale ?? 1), position: pivot },
+      requestedAtScale: start.scale,
+      layoutChanged: false,
+      committed: false,
+      elapsedMs: 0,
+      lastFrameAt: null,
+      shown: null,
+      frame: null,
+      detach: () => {},
     };
-    const interrupt = (): void => finish();
-    // The commit's own re-anchor can still deliver a scroll event; only movement counts.
-    const interruptOnScroll = (): void => {
-      if (held) return;
-      if (
-        viewportElement.scrollTop !== scrollOrigin.top ||
-        viewportElement.scrollLeft !== scrollOrigin.left
-      ) {
-        finish();
-      }
+    current = run;
+
+    const refresh = (): void => {
+      if (current === run) update(run);
+    };
+    const interrupt = (): void => {
+      if (current === run) finish();
+    };
+    const interruptOnScrollKey = (event: KeyboardEvent): void => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (SCROLL_KEYS.has(event.key)) interrupt();
     };
     const tick = (): void => {
-      frame = null;
-      const elapsed = (now() - start) / durationMs;
-      if (elapsed >= 1) {
-        finish();
-        return;
+      run.frame = null;
+      if (run.committed) {
+        const at = now();
+        if (run.lastFrameAt !== null) {
+          run.elapsedMs += Math.min(at - run.lastFrameAt, MAX_FRAME_STEP_MS);
+        }
+        run.lastFrameAt = at;
       }
-      apply(easeOut(Math.max(0, elapsed)));
-      frame = requestFrame(tick);
+      refresh();
+      if (current === run) {
+        layout.afterFrame();
+        run.frame = requestFrame(tick);
+      }
     };
-
-    end = () => {
-      end = null;
-      held = false;
-      onScreen = null;
-      pagesElement = null;
-      stopFrames = null;
-      if (frame !== null) cancelFrame(frame);
-      for (const type of INTERRUPTING_INPUTS) viewportElement.removeEventListener(type, interrupt);
-      viewportElement.removeEventListener('scroll', interruptOnScroll);
-      pages.style.transform = '';
-      pages.style.transformOrigin = '';
-    };
+    // Only reader input ends the animation; the scrolls and resizes the zoom itself causes are
+    // followed, so no frame is painted with a stale transform.
     for (const type of INTERRUPTING_INPUTS) {
       viewportElement.addEventListener(type, interrupt, { passive: true });
     }
-    viewportElement.addEventListener('scroll', interruptOnScroll, { passive: true });
-    stopFrames = () => {
-      if (frame !== null) cancelFrame(frame);
-      frame = null;
+    viewportElement.ownerDocument.addEventListener('keydown', interruptOnScrollKey, true);
+    viewportElement.addEventListener('scroll', refresh, { passive: true });
+    const layout = observeLayout(pageContainer, refresh);
+    run.detach = () => {
+      for (const type of INTERRUPTING_INPUTS) viewportElement.removeEventListener(type, interrupt);
+      viewportElement.ownerDocument.removeEventListener('keydown', interruptOnScrollKey, true);
+      viewportElement.removeEventListener('scroll', refresh);
+      layout.stop();
     };
-    apply(0);
-    frame = requestFrame(tick);
+    update(run);
+    if (current === run) run.frame = requestFrame(tick);
+
+    return {
+      committed: () => {
+        if (current !== run) return;
+        run.committed = true;
+        update(run);
+        if (current !== run) return;
+        // The layout did not change: nothing to ease unless a retarget left a transform.
+        if (!run.layoutChanged && (!run.shown || isIdentity(run.shown.transform))) finish();
+      },
+      cancel: () => {
+        if (current === run) finish();
+      },
+    };
   };
 
-  return { play, finish, hold, layoutPoint };
+  return { begin, finish };
 }
