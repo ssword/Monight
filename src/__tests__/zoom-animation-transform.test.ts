@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { zoomAnimationTransform } from '../app/zoom-animation';
+import { contentPointAfter, zoomAnimationTransform } from '../app/zoom-animation';
 
 const pivot = { x: 400, y: 100 };
 const zoom = { fromScale: 1, toScale: 2, pivotBefore: pivot, pivotAfter: pivot };
@@ -44,5 +44,46 @@ describe('zoomAnimationTransform', () => {
       place(zoomAnimationTransform({ ...moved, progress }), pivot, pivot);
     expect(at(0)).toEqual({ x: 400, y: 160 });
     expect(at(1)).toEqual({ x: 400, y: 100 });
+  });
+});
+
+describe('contentPointAfter', () => {
+  const rect = (left: number, top: number, width: number, height: number) => ({
+    left,
+    top,
+    width,
+    height,
+  });
+
+  it('keeps the tapped content under the pointer at the start, wherever the fit put it', () => {
+    const focal = { x: 300, y: 500 };
+    // The pages doubled in size and the fit re-centred them horizontally.
+    const pivotAfter = contentPointAfter(
+      focal,
+      rect(100, -200, 400, 1200),
+      rect(0, -900, 800, 2400),
+    );
+    expect(pivotAfter.x).toBeCloseTo(400);
+    expect(pivotAfter.y).toBeCloseTo(500);
+
+    const t = zoomAnimationTransform({
+      fromScale: 1,
+      toScale: 2,
+      pivotBefore: focal,
+      pivotAfter,
+      progress: 0,
+    });
+    const shown = place(t, pivotAfter, pivotAfter);
+    expect(shown.x).toBeCloseTo(focal.x);
+    expect(shown.y).toBeCloseTo(focal.y);
+  });
+
+  it('follows the content when the layout moved it vertically', () => {
+    const pivotAfter = contentPointAfter(
+      { x: 250, y: 100 },
+      rect(0, 0, 500, 1000),
+      rect(0, -300, 1000, 2000),
+    );
+    expect(pivotAfter).toEqual({ x: 500, y: -100 });
   });
 });

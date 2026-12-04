@@ -68,7 +68,7 @@ import {
 import { prepareEmbedPdfPrintDocument } from './embedpdf-print-preparation';
 import { installInkSelectionGeometry } from './embedpdf-selection-geometry';
 import { monightOwnsEmbedPdfCommand, removeEmbedPdfCommandShortcuts } from './embedpdf-shortcuts';
-import { createZoomAnimation, readingPositionPivot } from './zoom-animation';
+import { contentPointAfter, createZoomAnimation, readingPositionPivot } from './zoom-animation';
 
 interface EmbedPdfOpenRequest {
   readonly bytes: Uint8Array;
@@ -633,20 +633,27 @@ export async function createEmbedPdfViewerRuntime({
 
   // Commit first, then animate: `commit` applies the zoom exactly as an instant one would.
   const presentZoom = async (
-    { animate }: ZoomPresentation | undefined = {},
+    { animate, focalPoint }: ZoomPresentation | undefined = {},
     commit: () => Promise<void>,
   ): Promise<void> => {
     zoomAnimation.finish();
     const viewportElement = shadowRoot.querySelector(EMBEDPDF_VIEWPORT_SELECTOR);
     if (!animate || !viewportElement) return commit();
     const fromScale = zoomScope.getState().currentZoomLevel;
-    const pivot = readingPositionPivot(viewportElement);
+    // A focal-point zoom pivots on the tapped content, which the fit may have moved.
+    const pages = viewportElement.firstElementChild;
+    const pagesBefore = focalPoint ? pages?.getBoundingClientRect() : undefined;
+    const pivot = focalPoint ?? readingPositionPivot(viewportElement);
     await commit();
     if (destroyed || target.dataset.visible !== 'true') return;
+    const pagesAfter = pagesBefore ? pages?.getBoundingClientRect() : undefined;
     zoomAnimation.play({
       fromScale,
       toScale: zoomScope.getState().currentZoomLevel,
       pivot,
+      ...(pagesBefore && pagesAfter
+        ? { pivotAfter: contentPointAfter(pivot, pagesBefore, pagesAfter) }
+        : {}),
     });
   };
 
