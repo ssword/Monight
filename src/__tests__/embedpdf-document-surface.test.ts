@@ -1056,8 +1056,14 @@ describe('EmbedPDF Document surface', () => {
     await surface.rendering.zoomIn({ animate: true });
     await surface.rendering.zoomOut({ animate: true });
     await surface.rendering.setZoomIntent({ kind: 'fit-width' }, { animate: true });
+    await surface.rendering.setZoomIntent({ kind: 'actual-size' }, { animate: true });
+    await surface.rendering.fitToPage({ animate: true });
+    await surface.rendering.fitToPage();
     await surface.rendering.zoomIn();
 
+    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'actual-size' }, { animate: true });
+    expect(runtime.fitToPage).toHaveBeenNthCalledWith(1, { animate: true });
+    expect(runtime.fitToPage).toHaveBeenNthCalledWith(2, {});
     expect(runtime.zoomIn).toHaveBeenNthCalledWith(1, { animate: true });
     expect(runtime.zoomOut).toHaveBeenCalledWith({ animate: true });
     expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, { animate: true });

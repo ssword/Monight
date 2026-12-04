@@ -120,7 +120,7 @@ export interface EmbedPdfViewerRuntime {
   zoomIn(presentation?: ZoomPresentation): Promise<void>;
   zoomOut(presentation?: ZoomPresentation): Promise<void>;
   setViewMode(viewMode: ViewMode): Promise<void>;
-  fitToPage(): Promise<void>;
+  fitToPage(presentation?: ZoomPresentation): Promise<void>;
   applyFilter(filterCss: string): void;
   setVisible(visible: boolean): void;
   search(
@@ -804,8 +804,15 @@ export async function createEmbedPdfViewerRuntime({
     viewMode: () => selectedViewMode,
     readingPosition: currentReadingPosition,
     goToPage: (pageNumber) =>
-      withProjection('page', () => scrollToPosition({ page: pageNumber, location: 0 })),
-    goToReadingPosition: (position) => withProjection('page', () => scrollToPosition(position)),
+      withProjection('page', () => {
+        zoomAnimation.finish();
+        return scrollToPosition({ page: pageNumber, location: 0 });
+      }),
+    goToReadingPosition: (position) =>
+      withProjection('page', () => {
+        zoomAnimation.finish();
+        return scrollToPosition(position);
+      }),
     setZoomIntent: (intent, presentation) =>
       presentZoom(presentation, () => {
         if (intent.kind === 'actual-size') return applyActualSize(presentation?.focalPoint);
@@ -833,8 +840,8 @@ export async function createEmbedPdfViewerRuntime({
         scrollScope.setScrollStrategy(layout.scrollStrategy);
         spreadScope.setSpreadMode(layout.spreadMode);
       }),
-    fitToPage: () =>
-      presentZoom(undefined, () => {
+    fitToPage: (presentation) =>
+      presentZoom(presentation, () => {
         leaveActualSize();
         return withProjection('zoom', () => zoomScope.requestZoom(ZoomMode.FitPage));
       }),

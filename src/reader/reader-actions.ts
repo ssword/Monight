@@ -162,7 +162,8 @@ export type ReaderAction =
   | { type: 'goToNextPage'; filePath?: string }
   | { type: 'goToPreviousPage'; filePath?: string }
   | { type: 'settleReadingPosition'; filePath: string; readingPosition: ReadingPosition }
-  | { type: 'setZoomIntent'; zoomIntent: ZoomIntent; filePath?: string }
+  // `instant` marks a zoom the reader did not choose here (e.g. a pinch notification): no Zoom Animation.
+  | { type: 'setZoomIntent'; zoomIntent: ZoomIntent; filePath?: string; instant?: boolean }
   /** Two-finger double tap (macOS). The focal point is in viewport CSS pixels, top-left origin. */
   | { type: 'smartZoom'; focalPoint: ViewportPoint; filePath?: string }
   | { type: 'zoomIn'; filePath?: string }
@@ -2053,7 +2054,9 @@ export function createReaderActions({
                   requestedZoomIntent,
                   action.type === 'smartZoom'
                     ? { ...projectionOptions, focalPoint: action.focalPoint }
-                    : projectionOptions,
+                    : action.instant
+                      ? projectionOptions
+                      : { ...projectionOptions, animate: true },
                 );
                 return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
               },

@@ -149,7 +149,8 @@ export function createEmbedPdfDocumentSurfaceFactory({
       zoomOut: (options) => project(() => openedViewer.zoomOut(zoomPresentation(options)), options),
       setViewMode: (viewMode, options) =>
         project(() => openedViewer.setViewMode(viewMode), options),
-      fitToPage: (options) => project(() => openedViewer.fitToPage(), options),
+      fitToPage: (options) =>
+        project(() => openedViewer.fitToPage(zoomPresentation(options)), options),
       applyFilter: (filterCss, options) => {
         if (!destroyPromise && !options?.isCancelled?.()) openedViewer.applyFilter(filterCss);
       },

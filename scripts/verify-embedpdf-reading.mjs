@@ -169,8 +169,8 @@ export async function verifyReading(browser, origin) {
   );
   // Zoom In plays a Zoom Animation (ADR 0006): a transform on the page container eases to
   // none within about 300 ms, and the zoom lands where an instant zoom would.
-  const zoomInTransforms = () =>
-    page.evaluate(async () => {
+  const zoomInTransforms = (action = { type: 'zoomIn' }) =>
+    page.evaluate(async (action) => {
       const viewport = document
         .querySelector('.embedpdf-document-surface[data-visible="true"] embedpdf-container')
         .shadowRoot.querySelector('.bg-bg-app[style*="overflow: auto"]');
@@ -181,7 +181,7 @@ export async function verifyReading(browser, origin) {
         if (recording) requestAnimationFrame(sample);
       };
       requestAnimationFrame(sample);
-      await window.readingSmoke.reader.dispatch({ type: 'zoomIn' });
+      await window.readingSmoke.reader.dispatch(action);
       await new Promise((resolve) => setTimeout(resolve, 600));
       recording = false;
       return {
@@ -189,7 +189,7 @@ export async function verifyReading(browser, origin) {
         after: viewport.firstElementChild.style.transform,
         position: window.readingSmoke.workspace.activeReadingPosition().readingPosition,
       };
-    });
+    }, action);
   const animated = await zoomInTransforms();
   assert.ok(
     animated.samples.some((transform) => transform !== ''),
@@ -228,6 +228,15 @@ export async function verifyReading(browser, origin) {
     }),
   );
   await page.waitForTimeout(400);
+  // Every reader-chosen Zoom Intent animates; a restored one does not (checked above on open).
+  for (const zoomIntent of [{ kind: 'fit-width' }, { kind: 'fit-page' }, { kind: 'actual-size' }]) {
+    const chosen = await zoomInTransforms({ type: 'setZoomIntent', zoomIntent });
+    assert.ok(
+      chosen.samples.some((transform) => transform !== ''),
+      `A chosen ${zoomIntent.kind} zoom must animate`,
+    );
+    assert.equal(chosen.after, '', `The ${zoomIntent.kind} Zoom Animation must end`);
+  }
   // Rotation is a Page Rotation edit of the PDF; the ready-made view rotation is unavailable.
   const viewRotation = await page.evaluate(async () => {
     const container = document.querySelector(
