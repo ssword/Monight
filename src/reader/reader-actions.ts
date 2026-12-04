@@ -117,7 +117,7 @@ export interface ReaderProjection {
   applyRelativeZoom?(
     filePath: string,
     direction: 'in' | 'out',
-    options?: ReaderActionOptions,
+    options?: ZoomIntentOptions,
   ): Promise<ZoomIntent>;
   applyViewMode?(
     filePath: string,
@@ -135,9 +135,13 @@ export interface ReaderActionOptions {
   readonly isCancelled?: () => boolean;
 }
 
-/** A Zoom Intent change may keep the content under a viewport point in place. */
+/**
+ * How a zoom change is presented: it may keep the content under a viewport point in place,
+ * and may play a Zoom Animation (ADR 0006). Both are presentation only.
+ */
 export interface ZoomIntentOptions extends ReaderActionOptions {
   readonly focalPoint?: ViewportPoint;
+  readonly animate?: boolean;
 }
 
 export type ReaderAction =
@@ -2070,7 +2074,7 @@ export function createReaderActions({
               const zoomIntent = await projection.applyRelativeZoom(
                 filePath,
                 action.type === 'zoomIn' ? 'in' : 'out',
-                projectionOptions,
+                { ...projectionOptions, animate: true },
               );
               return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
             },

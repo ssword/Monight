@@ -68,6 +68,7 @@ import {
 import { prepareEmbedPdfPrintDocument } from './embedpdf-print-preparation';
 import { installInkSelectionGeometry } from './embedpdf-selection-geometry';
 import { monightOwnsEmbedPdfCommand, removeEmbedPdfCommandShortcuts } from './embedpdf-shortcuts';
+import { createZoomAnimation, readingPositionPivot } from './zoom-animation';
 
 interface EmbedPdfOpenRequest {
   readonly bytes: Uint8Array;
@@ -83,6 +84,13 @@ interface CreateEmbedPdfViewerRequest {
   readonly target: HTMLElement;
   readonly callbacks: DocumentSurfaceCallbacks;
   readonly requestPassword?: PdfPasswordRequester;
+}
+
+/** How a zoom change is presented; the zoom itself is committed the same way regardless. */
+export interface ZoomPresentation {
+  readonly focalPoint?: ViewportPoint;
+  /** Plays a Zoom Animation after the zoom is applied; the call does not wait for it. */
+  readonly animate?: boolean;
 }
 
 export interface EmbedPdfViewerRuntime {
@@ -108,9 +116,9 @@ export interface EmbedPdfViewerRuntime {
   goToPage(pageNumber: number): Promise<void>;
   goToReadingPosition(position: RestorableReadingPosition): Promise<void>;
   /** A focal point (viewport coordinates) keeps the content under it in place. */
-  setZoomIntent(intent: ZoomIntent, focalPoint?: ViewportPoint): Promise<void>;
-  zoomIn(): Promise<void>;
-  zoomOut(): Promise<void>;
+  setZoomIntent(intent: ZoomIntent, presentation?: ZoomPresentation): Promise<void>;
+  zoomIn(presentation?: ZoomPresentation): Promise<void>;
+  zoomOut(presentation?: ZoomPresentation): Promise<void>;
   setViewMode(viewMode: ViewMode): Promise<void>;
   fitToPage(): Promise<void>;
   applyFilter(filterCss: string): void;
@@ -406,6 +414,9 @@ export async function createEmbedPdfViewerRuntime({
   };
   const shadowRoot = container.shadowRoot;
   if (!shadowRoot) throw new Error('EmbedPDF viewer shadow root is unavailable');
+  const zoomAnimation = createZoomAnimation({
+    viewport: () => shadowRoot.querySelector(EMBEDPDF_VIEWPORT_SELECTOR),
+  });
   const readingStyle = document.createElement('style');
   readingStyle.textContent = embedPdfReadingFilterStyle();
   shadowRoot.append(readingStyle);
@@ -543,6 +554,7 @@ export async function createEmbedPdfViewerRuntime({
       selectedZoomIntent = intent;
       if (projectionDepth.zoom === 0 && changed) {
         actualSizeRequest += 1;
+        zoomAnimation.finish();
         void callbacks.zoomIntentRequested(intent);
       } else if (
         projectionDepth.zoom === 0 &&
@@ -616,6 +628,25 @@ export async function createEmbedPdfViewerRuntime({
     // the focal content is already in place; adopt it rather than re-anchoring.
     return withProjection('zoom', () => zoomScope.requestZoom(level, center), {
       settle: center ? 'adopt' : 'reanchor',
+    });
+  };
+
+  // Commit first, then animate: `commit` applies the zoom exactly as an instant one would.
+  const presentZoom = async (
+    { animate }: ZoomPresentation | undefined = {},
+    commit: () => Promise<void>,
+  ): Promise<void> => {
+    zoomAnimation.finish();
+    const viewportElement = shadowRoot.querySelector(EMBEDPDF_VIEWPORT_SELECTOR);
+    if (!animate || !viewportElement) return commit();
+    const fromScale = zoomScope.getState().currentZoomLevel;
+    const pivot = readingPositionPivot(viewportElement);
+    await commit();
+    if (destroyed || target.dataset.visible !== 'true') return;
+    zoomAnimation.play({
+      fromScale,
+      toScale: zoomScope.getState().currentZoomLevel,
+      pivot,
     });
   };
 
@@ -775,22 +806,26 @@ export async function createEmbedPdfViewerRuntime({
     goToPage: (pageNumber) =>
       withProjection('page', () => scrollToPosition({ page: pageNumber, location: 0 })),
     goToReadingPosition: (position) => withProjection('page', () => scrollToPosition(position)),
-    setZoomIntent: (intent, focalPoint) => {
-      if (intent.kind === 'actual-size') return applyActualSize(focalPoint);
-      leaveActualSize();
-      selectedZoomIntent = intent;
-      return setZoomLevel(embedPdfZoomLevelFromIntent(intent), focalPoint);
-    },
-    zoomIn: () => {
-      leaveActualSize();
-      return withProjection('zoom', () => zoomScope.zoomIn());
-    },
-    zoomOut: () => {
-      leaveActualSize();
-      return withProjection('zoom', () => zoomScope.zoomOut());
-    },
+    setZoomIntent: (intent, presentation) =>
+      presentZoom(presentation, () => {
+        if (intent.kind === 'actual-size') return applyActualSize(presentation?.focalPoint);
+        leaveActualSize();
+        selectedZoomIntent = intent;
+        return setZoomLevel(embedPdfZoomLevelFromIntent(intent), presentation?.focalPoint);
+      }),
+    zoomIn: (presentation) =>
+      presentZoom(presentation, () => {
+        leaveActualSize();
+        return withProjection('zoom', () => zoomScope.zoomIn());
+      }),
+    zoomOut: (presentation) =>
+      presentZoom(presentation, () => {
+        leaveActualSize();
+        return withProjection('zoom', () => zoomScope.zoomOut());
+      }),
     setViewMode: (viewMode) =>
       withProjection('viewMode', () => {
+        zoomAnimation.finish();
         const layout = embedPdfLayoutForViewMode(viewMode);
         selectedViewMode = viewMode;
         selectedScrollStrategy = layout.scrollStrategy;
@@ -798,16 +833,18 @@ export async function createEmbedPdfViewerRuntime({
         scrollScope.setScrollStrategy(layout.scrollStrategy);
         spreadScope.setSpreadMode(layout.spreadMode);
       }),
-    fitToPage: () => {
-      leaveActualSize();
-      return withProjection('zoom', () => zoomScope.requestZoom(ZoomMode.FitPage));
-    },
+    fitToPage: () =>
+      presentZoom(undefined, () => {
+        leaveActualSize();
+        return withProjection('zoom', () => zoomScope.requestZoom(ZoomMode.FitPage));
+      }),
     applyFilter(filterCss) {
       container.style.setProperty('--monight-reading-filter', filterCss);
     },
     setVisible(visible) {
       const becameVisible = visible && target.dataset.visible !== 'true';
       target.dataset.visible = String(visible);
+      if (!visible) zoomAnimation.finish();
       if (becameVisible) refreshActualSize();
     },
     async search(query, options) {
@@ -953,6 +990,7 @@ export async function createEmbedPdfViewerRuntime({
     async destroy() {
       if (destroyed) return;
       destroyed = true;
+      zoomAnimation.finish();
       for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
       try {
         if (documentManager.isDocumentOpen(documentId)) {

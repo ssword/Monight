@@ -167,6 +167,67 @@ export async function verifyReading(browser, origin) {
     viewerZoom.live,
     'Relative zoom must persist the resulting scale',
   );
+  // Zoom In plays a Zoom Animation (ADR 0006): a transform on the page container eases to
+  // none within about 300 ms, and the zoom lands where an instant zoom would.
+  const zoomInTransforms = () =>
+    page.evaluate(async () => {
+      const viewport = document
+        .querySelector('.embedpdf-document-surface[data-visible="true"] embedpdf-container')
+        .shadowRoot.querySelector('.bg-bg-app[style*="overflow: auto"]');
+      const samples = [];
+      let recording = true;
+      const sample = () => {
+        samples.push(viewport.firstElementChild.style.transform);
+        if (recording) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      await window.readingSmoke.reader.dispatch({ type: 'zoomIn' });
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      recording = false;
+      return {
+        samples,
+        after: viewport.firstElementChild.style.transform,
+        position: window.readingSmoke.workspace.activeReadingPosition().readingPosition,
+      };
+    });
+  const animated = await zoomInTransforms();
+  assert.ok(
+    animated.samples.some((transform) => transform !== ''),
+    'A Zoom In must show a transform on the page container mid-animation',
+  );
+  assert.equal(animated.after, '', 'The Zoom Animation must end with no transform');
+  const instant = async () => {
+    await page.evaluate(async () => {
+      const { reader } = window.readingSmoke;
+      await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'manual', scale: 1.4 } });
+      await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'manual', scale: 1.6 } });
+    });
+    await page.waitForTimeout(400);
+    return page.evaluate(
+      () => window.readingSmoke.workspace.activeReadingPosition().readingPosition,
+    );
+  };
+  const unanimatedPosition = await instant();
+  assert.equal(unanimatedPosition.page, animated.position.page);
+  assert.ok(
+    Math.abs(unanimatedPosition.location - animated.position.location) < 0.01,
+    `A Zoom Animation must not change the Reading Position: ${JSON.stringify({ animated: animated.position, unanimatedPosition })}`,
+  );
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reduced = await zoomInTransforms();
+  assert.deepEqual(
+    reduced.samples.filter((transform) => transform !== ''),
+    [],
+    'Reduced motion must never apply a transform',
+  );
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() =>
+    window.readingSmoke.reader.dispatch({
+      type: 'setZoomIntent',
+      zoomIntent: { kind: 'manual', scale: 1.4 },
+    }),
+  );
+  await page.waitForTimeout(400);
   // Rotation is a Page Rotation edit of the PDF; the ready-made view rotation is unavailable.
   const viewRotation = await page.evaluate(async () => {
     const container = document.querySelector(
