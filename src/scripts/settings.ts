@@ -12,7 +12,7 @@ import {
   type ZoomIntent,
 } from '../reader/reader-actions';
 import type { RecentDocument } from '../reader/recent-documents';
-import type { FilterSettings } from './filters';
+import { DEFAULT_APPEARANCE_PRESET, type FilterSettings } from './filters';
 import {
   currentKeybindPlatform,
   defaultKeybinds,
@@ -84,7 +84,7 @@ interface LegacyMoonightSettings extends Partial<MoonightSettings> {
 
 const DEFAULT_GENERAL: MoonightSettings['general'] = {
   maximizeOnOpen: true,
-  defaultDarkMode: 'default',
+  defaultDarkMode: DEFAULT_APPEARANCE_PRESET,
   rememberLastFilter: true,
   restorePreviousSession: true,
   defaultViewMode: 'continuous',
@@ -256,6 +256,8 @@ export class SettingsManager<Owner extends SettingsOwner = 'main'> {
       this.settings = {
         general: {
           ...mergedGeneral,
+          defaultDarkMode:
+            mergedGeneral.defaultDarkMode === 'default' ? 'slate' : mergedGeneral.defaultDarkMode,
           annotationDisplayName: normalizeAnnotationDisplayName(
             mergedGeneral.annotationDisplayName,
           ),

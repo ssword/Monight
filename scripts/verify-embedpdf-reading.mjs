@@ -60,9 +60,13 @@ export async function verifyReadingSession(browser, origin) {
   await viewer.locator('img[src^="blob:"]').first().waitFor({ state: 'visible' });
   await page.waitForTimeout(500);
   await assertNoTransformFrames('Opening a Document');
+  const initialFilter = await page.evaluate(
+    () => window.readingSmoke.workspace.viewTransform('/docs/first.pdf').filterCss,
+  );
+  assert.equal(initialFilter, 'brightness(1) brightness(1)', 'New PDFs must open in Original');
   // The Appearance popover's presets filter the page only.
   await page.click('#appearance-toggle');
-  await page.getByRole('radio', { name: 'Default', exact: true }).click();
+  await page.getByRole('radio', { name: 'Slate', exact: true }).click();
   await page.waitForTimeout(300);
   const filters = await viewer.evaluate((surface) => {
     const container = surface.querySelector('embedpdf-container');
@@ -82,6 +86,7 @@ export async function verifyReadingSession(browser, origin) {
     };
   });
   assert.equal(filters.page.length, 1, 'A preset must filter the reading surface exactly once');
+  assert.match(filters.page[0], /invert\(0.95\)/);
   assert.deepEqual(filters.chrome, [], 'A preset must not filter the reader chrome');
   await page.evaluate(async () => {
     await window.readingSmoke.reader.dispatch({

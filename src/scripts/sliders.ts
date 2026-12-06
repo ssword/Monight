@@ -1,7 +1,6 @@
 import noUiSlider, { type API } from 'nouislider';
 import { debugLog } from '../lib/debug-log';
-import type { FilterSettings } from './filters';
-import { PRESETS } from './filters';
+import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from './filters';
 
 /**
  * Manages the dark mode customization sliders
@@ -12,7 +11,7 @@ export class SliderManager {
   private initialized = false;
   private updateTimeout: number | null = null;
   // The active Document's settings, so the sliders open where the page is.
-  private target: FilterSettings = { ...PRESETS.default };
+  private target: FilterSettings = { ...PRESETS[DEFAULT_APPEARANCE_PRESET] };
 
   constructor(onUpdate: (settings: FilterSettings) => void) {
     this.onUpdate = onUpdate;

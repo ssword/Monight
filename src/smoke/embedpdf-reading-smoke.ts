@@ -21,6 +21,7 @@ import '../styles/document-workspace.css';
 import '../styles/reader-shell.css';
 
 async function run() {
+  const settings = defaultSettings('other');
   const saved = await loadReadingSession({
     read: async () => JSON.parse(localStorage.getItem('reading-session') ?? 'null') ?? undefined,
     write: async (session) => localStorage.setItem('reading-session', JSON.stringify(session)),
@@ -40,7 +41,7 @@ async function run() {
     snapshot: () => reader?.snapshot() ?? { ...saved, revision: 0 },
     isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
     defaultVisualState: () => ({
-      filterSettings: PRESETS.default,
+      filterSettings: PRESETS[settings.general.defaultDarkMode],
       zoomIntent: { kind: 'manual', scale: 1 },
       viewMode: 'continuous',
     }),
@@ -73,7 +74,7 @@ async function run() {
     runtime: workspace.intakeRuntime,
   });
   const manager = new KeybindManager(false);
-  manager.loadFromSettings(defaultSettings('other'));
+  manager.loadFromSettings(settings);
   const goToPage = async (page: number) => {
     await dispatch({ type: 'goToPage', page });
   };

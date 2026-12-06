@@ -128,7 +128,7 @@ describe('native menu state sync', () => {
         openDocuments: [],
         activeDocument: {
           viewMode,
-          filterSettings: { ...PRESETS.default } as FilterSettings,
+          filterSettings: { ...PRESETS.slate } as FilterSettings,
           currentPage: 1,
           pageCount: 2,
         },
