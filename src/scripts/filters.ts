@@ -14,7 +14,7 @@ export interface FilterSettings {
  * Preset filter configurations
  */
 export const PRESETS: Record<string, FilterSettings> = {
-  default: {
+  slate: {
     brightness: 7,
     grayscale: 95,
     invert: 95,
@@ -48,7 +48,9 @@ export const PRESETS: Record<string, FilterSettings> = {
   },
 };
 
-export type AppearancePresetId = 'default' | 'original' | 'redeye' | 'sepia' | 'custom';
+export type AppearancePresetId = 'original' | 'slate' | 'redeye' | 'sepia' | 'custom';
+
+export const DEFAULT_APPEARANCE_PRESET = 'original';
 
 /**
  * The single ordered list of Appearance choices shown by every input adapter
@@ -56,8 +58,8 @@ export type AppearancePresetId = 'default' | 'original' | 'redeye' | 'sepia' | '
  * it opens the filter sliders instead.
  */
 export const APPEARANCE_PRESETS: readonly { id: AppearancePresetId; label: string }[] = [
-  { id: 'default', label: 'Default' },
-  { id: 'original', label: 'Original' },
+  { id: DEFAULT_APPEARANCE_PRESET, label: 'Original' },
+  { id: 'slate', label: 'Slate' },
   { id: 'redeye', label: 'Redeye' },
   { id: 'sepia', label: 'Sepia' },
   { id: 'custom', label: 'Custom' },

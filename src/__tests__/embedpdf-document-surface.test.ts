@@ -675,7 +675,7 @@ describe('EmbedPDF Document surface', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (filePath) => reader?.isDocumentOpen(filePath) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -739,7 +739,7 @@ describe('EmbedPDF Document surface', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (filePath) => reader?.isDocumentOpen(filePath) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'single',
       }),
@@ -826,7 +826,7 @@ describe('EmbedPDF Document surface', () => {
       snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
       isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
       defaultVisualState: () => ({
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         zoomIntent: { kind: 'manual', scale: 1 },
         viewMode: 'continuous',
       }),
@@ -974,7 +974,7 @@ describe('EmbedPDF Document surface', () => {
     expect(runtime.applyFilter).toHaveBeenCalledWith('brightness(0.8)');
     expect(runtime.setViewMode).toHaveBeenCalledWith('continuous');
     expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, undefined);
-    expect(PRESETS.default).toBeDefined();
+    expect(PRESETS.slate).toBeDefined();
     expect('openSearch' in surface.rendering).toBe(false);
   });
 

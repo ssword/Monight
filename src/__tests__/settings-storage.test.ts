@@ -73,6 +73,26 @@ describe('settings storage', () => {
     store.reset();
   });
 
+  it('uses Original for fresh and reset appearance settings', async () => {
+    expect((await new SettingsManager('main').load()).general.defaultDarkMode).toBe('original');
+
+    const manager = new SettingsManager('settings');
+    await manager.set('general', { ...DEFAULT_SETTINGS.general, defaultDarkMode: 'sepia' });
+    await manager.reset();
+
+    expect((await manager.load()).general.defaultDarkMode).toBe('original');
+  });
+
+  it('restores the former Default appearance as Slate in both windows', async () => {
+    store.reset({
+      storageSchemaVersion: SETTINGS_SCHEMA_VERSION,
+      general: { ...DEFAULT_SETTINGS.general, defaultDarkMode: 'default' },
+    });
+
+    expect((await new SettingsManager('main').load()).general.defaultDarkMode).toBe('slate');
+    expect((await new SettingsManager('settings').load()).general.defaultDarkMode).toBe('slate');
+  });
+
   it('defaults annotation attribution to Guest and restores an explicit display name', async () => {
     const defaults = await new SettingsManager('main').load();
 

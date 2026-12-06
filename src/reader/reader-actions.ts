@@ -1,6 +1,6 @@
 import type { ViewMode } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
-import { type FilterSettings, PRESETS } from '../scripts/filters';
+import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from '../scripts/filters';
 import { createDocumentQuery, type DocumentQuery, type DocumentRuntime } from './document-queries';
 import type {
   AnnotationEdit,
@@ -366,7 +366,7 @@ function visualStatesEqual(
 
 function createDefaultVisualState(): ReadingSessionVisualState {
   return {
-    filterSettings: { ...PRESETS.default },
+    filterSettings: { ...PRESETS[DEFAULT_APPEARANCE_PRESET] },
     zoomIntent: { kind: 'manual', scale: 1 },
     viewMode: 'single',
   };

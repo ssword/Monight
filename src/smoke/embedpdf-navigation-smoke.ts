@@ -37,7 +37,7 @@ async function run() {
     snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
     isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
     defaultVisualState: () => ({
-      filterSettings: PRESETS.default,
+      filterSettings: PRESETS.slate,
       zoomIntent: { kind: 'manual', scale: 1 },
       viewMode: 'continuous',
     }),
@@ -89,7 +89,7 @@ async function run() {
         filePath,
         pageCount: rendering.totalPages,
         currentPage: rendering.currentPage,
-        filterSettings: PRESETS.default,
+        filterSettings: PRESETS.slate,
         query: reader.query(filePath),
       };
     },

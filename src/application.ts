@@ -93,7 +93,7 @@ import {
   type ReadingSessionStorage,
 } from './reader/reading-session-store';
 import { loadRecentDocuments, type RecentDocumentAuthority } from './reader/recent-documents';
-import { type FilterSettings, PRESETS } from './scripts/filters';
+import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from './scripts/filters';
 import { KeybindManager } from './scripts/keybind-manager';
 import { type MoonightSettings, SettingsManager } from './scripts/settings';
 import { SliderManager } from './scripts/sliders';
@@ -365,7 +365,7 @@ const openPdfAndRefresh = async (): Promise<void> => {
 
 const getInitialFilterSettings = (): FilterSettings => {
   if (!currentSettings) {
-    return { ...PRESETS.default };
+    return { ...PRESETS[DEFAULT_APPEARANCE_PRESET] };
   }
 
   if (currentSettings.general.rememberLastFilter && currentSettings.lastFilter) {
@@ -373,7 +373,7 @@ const getInitialFilterSettings = (): FilterSettings => {
   }
 
   const preset = PRESETS[currentSettings.general.defaultDarkMode];
-  return { ...(preset ?? PRESETS.default) };
+  return { ...(preset ?? PRESETS[DEFAULT_APPEARANCE_PRESET]) };
 };
 
 const getInitialViewMode = (): ViewMode => {

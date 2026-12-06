@@ -48,7 +48,7 @@ describe('Previous Item and Next Item in the sidebar', () => {
     filePath: FILE,
     pageCount,
     currentPage,
-    filterSettings: PRESETS.default,
+    filterSettings: PRESETS.slate,
     query: {
       filePath: FILE,
       generation: 1,
