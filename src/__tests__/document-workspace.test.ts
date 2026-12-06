@@ -827,7 +827,7 @@ describe('Document workspace adapter', () => {
     let callbacks: DocumentSurfaceCallbacks | undefined;
     let surface: ControllableSurface | undefined;
     const visualState = {
-      filterSettings: PRESETS.default,
+      filterSettings: PRESETS.slate,
       zoomIntent: { kind: 'fit-width' as const },
       viewMode: 'single' as const,
     };
