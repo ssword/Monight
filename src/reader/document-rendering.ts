@@ -5,6 +5,7 @@ import type {
   ReadingPosition,
   RestorableReadingPosition,
   ZoomIntent,
+  ZoomIntentOptions,
 } from './reader-actions';
 
 export interface DocumentRenderingState {
@@ -82,7 +83,7 @@ export interface DocumentRendering {
     position: RestorableReadingPosition,
     options?: ReaderActionOptions,
   ): Promise<void>;
-  setZoomIntent(intent: ZoomIntent, options?: ReaderActionOptions): Promise<void>;
+  setZoomIntent(intent: ZoomIntent, options?: ZoomIntentOptions): Promise<void>;
   zoomIn(options?: ReaderActionOptions): Promise<void>;
   zoomOut(options?: ReaderActionOptions): Promise<void>;
   setViewMode(viewMode: ViewMode, options?: ReaderActionOptions): Promise<void>;

@@ -4,7 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { debugLog } from '../lib/debug-log';
 import type { DocumentIntake, OpenDocumentsOptions } from '../reader/document-intake';
-import type { DispatchReaderAction } from '../reader/reader-actions';
+import type { DispatchReaderAction, ViewportPoint } from '../reader/reader-actions';
 import { showToast } from './dialogs';
 import { intakeFiles, reportDocumentIntakeOutcomes } from './file-actions';
 
@@ -37,6 +37,8 @@ interface TauriListenerContext {
   dispatchReaderAction: DispatchReaderAction;
   /** Runs a native View, Go or Tools menu item; see reader-commands.ts. */
   runReaderCommand: (id: string) => Promise<boolean>;
+  /** Native macOS Smart Zoom (two-finger double tap) at a viewport point. */
+  smartZoom: (point: ViewportPoint) => void;
 }
 
 export async function setupTauriListeners({
@@ -52,6 +54,7 @@ export async function setupTauriListeners({
   updatePrintMenuState,
   dispatchReaderAction,
   runReaderCommand,
+  smartZoom,
 }: TauriListenerContext): Promise<void> {
   const handleExternalOpenPayload = async (payload: ExternalOpenPayload) => {
     debugLog('External Document request:', payload);
@@ -151,6 +154,21 @@ export async function setupTauriListeners({
   // View, Go and Tools items arrive as reader command ids (reader-commands.ts).
   await listen<unknown>('reader-command', async (event) => {
     if (typeof event.payload === 'string') await runReaderCommand(event.payload);
+  });
+
+  // Emitted by the native macOS smart-magnify hook (src-tauri/src/smart_zoom.rs).
+  await listen<unknown>('smart-zoom', (event) => {
+    const { payload } = event;
+    if (typeof payload !== 'object' || payload === null) return;
+    const { x, y } = payload as { x?: unknown; y?: unknown };
+    if (
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      Number.isFinite(x) &&
+      Number.isFinite(y)
+    ) {
+      smartZoom({ x, y });
+    }
   });
 
   await listen('menu-close-tab', async () => {

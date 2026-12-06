@@ -37,6 +37,7 @@ import type { AnnotationDisplayName, NativePdfEditing } from '../reader/native-p
 import type {
   ReadingPosition,
   RestorableReadingPosition,
+  ViewportPoint,
   ZoomIntent,
 } from '../reader/reader-actions';
 import type { ActualSizeDisplay, DocumentSurfaceCallbacks } from './document-workspace';
@@ -57,6 +58,7 @@ import {
   isEmbedPdfLinkHitArea,
   restoreEmbedPdfReadingPositionCoordinates,
   viewModeForEmbedPdfLayout,
+  viewportCenterFor,
   zoomIntentFromEmbedPdfLevel,
 } from './embedpdf-navigation-geometry';
 import {
@@ -105,7 +107,8 @@ export interface EmbedPdfViewerRuntime {
   readingPosition(): ReadingPosition;
   goToPage(pageNumber: number): Promise<void>;
   goToReadingPosition(position: RestorableReadingPosition): Promise<void>;
-  setZoomIntent(intent: ZoomIntent): Promise<void>;
+  /** A focal point (viewport coordinates) keeps the content under it in place. */
+  setZoomIntent(intent: ZoomIntent, focalPoint?: ViewportPoint): Promise<void>;
   zoomIn(): Promise<void>;
   zoomOut(): Promise<void>;
   setViewMode(viewMode: ViewMode): Promise<void>;
@@ -578,6 +581,7 @@ export async function createEmbedPdfViewerRuntime({
   const withProjection = async (
     kind: keyof typeof projectionDepth,
     work: () => void,
+    { settle }: { settle: 'reanchor' | 'adopt' } = { settle: 'reanchor' },
   ): Promise<void> => {
     if (destroyed) return;
     const epoch = ++layoutEpoch;
@@ -589,26 +593,39 @@ export async function createEmbedPdfViewerRuntime({
       work();
       await waitForPresentationFrames();
       if (kind !== 'page' && !destroyed && epoch === layoutEpoch) {
-        scrollToPosition(anchor);
-        await waitForPresentationFrames();
+        if (settle === 'adopt') {
+          // The zoom kept the focal content in place; adopt where it ended up.
+          readingAnchor = currentReadingPosition();
+        } else {
+          scrollToPosition(anchor);
+          await waitForPresentationFrames();
+        }
       }
     } finally {
       projectionDepth[kind] -= 1;
     }
   };
-  const setZoomLevel = (level: ZoomLevel): Promise<void> =>
+  const setZoomLevel = (level: ZoomLevel, focalPoint?: ViewportPoint): Promise<void> => {
     // A viewer gesture already applied its zoom around the focal point.
-    level === zoomScope.getState().zoomLevel
-      ? Promise.resolve()
-      : withProjection('zoom', () => zoomScope.requestZoom(level));
+    if (level === zoomScope.getState().zoomLevel) return Promise.resolve();
+    const center = viewportCenterFor(
+      shadowRoot.querySelector(EMBEDPDF_VIEWPORT_SELECTOR),
+      focalPoint,
+    );
+    // The zoom plugin resolves fit modes against the current layout in the same call, so
+    // the focal content is already in place; adopt it rather than re-anchoring.
+    return withProjection('zoom', () => zoomScope.requestZoom(level, center), {
+      settle: center ? 'adopt' : 'reanchor',
+    });
+  };
 
-  const applyActualSize = async (): Promise<void> => {
+  const applyActualSize = async (focalPoint?: ViewportPoint): Promise<void> => {
     const request = ++actualSizeRequest;
     const zoom = (await actualSizeDisplay?.readZoom().catch(() => null)) ?? 1;
     if (destroyed || request !== actualSizeRequest) return;
     actualSizeZoom = zoom;
     selectedZoomIntent = { kind: 'actual-size' };
-    await setZoomLevel(zoom);
+    await setZoomLevel(zoom, focalPoint);
   };
 
   const refreshActualSize = () => {
@@ -758,11 +775,11 @@ export async function createEmbedPdfViewerRuntime({
     goToPage: (pageNumber) =>
       withProjection('page', () => scrollToPosition({ page: pageNumber, location: 0 })),
     goToReadingPosition: (position) => withProjection('page', () => scrollToPosition(position)),
-    setZoomIntent: (intent) => {
-      if (intent.kind === 'actual-size') return applyActualSize();
+    setZoomIntent: (intent, focalPoint) => {
+      if (intent.kind === 'actual-size') return applyActualSize(focalPoint);
       leaveActualSize();
       selectedZoomIntent = intent;
-      return setZoomLevel(embedPdfZoomLevelFromIntent(intent));
+      return setZoomLevel(embedPdfZoomLevelFromIntent(intent), focalPoint);
     },
     zoomIn: () => {
       leaveActualSize();

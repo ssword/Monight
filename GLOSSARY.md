@@ -44,6 +44,10 @@ _Avoid_: View rotation, rotate view
 The reader's choice of a manual scale, Actual Size, fit width, or fit page. Actual Size follows the current display. Fit choices follow the current viewport.
 _Avoid_: Zoom level, scale
 
+**Smart Zoom**:
+The macOS two-finger double tap on the trackpad, which toggles a Document between the fit width Zoom Intent and the last other Zoom Intent the reader chose for it during the current app run, keeping the content under the pointer in view. It is a Reader Action input, not a Reader Command, and follows the reader's system trackpad setting.
+_Avoid_: Double tap, double-click zoom, touchpad action
+
 **Reader Action**:
 A reader's semantic intent to change the active Document or its settled state, or to perform a Document-scoped effect such as link activation or printing. It is independent of whether it came from the toolbar, a keybind, a menu, search, or another input.
 _Avoid_: UI event, shortcut handler, menu command

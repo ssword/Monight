@@ -15,6 +15,7 @@ import {
   type PersistenceUrgency,
 } from './reading-session';
 import type { RecoveryDraftAdapter } from './recovery-drafts';
+import { createZoomMemory } from './zoom-memory';
 
 export interface ReadingPosition {
   readonly page: number;
@@ -27,6 +28,12 @@ export interface LegacyReadingPosition {
 }
 
 export type RestorableReadingPosition = ReadingPosition | LegacyReadingPosition;
+
+/** A point in viewport CSS pixels, top-left origin. */
+export interface ViewportPoint {
+  x: number;
+  y: number;
+}
 
 export type ZoomIntent =
   | { readonly kind: 'manual'; readonly scale: number }
@@ -105,7 +112,7 @@ export interface ReaderProjection {
   applyZoomIntent?(
     filePath: string,
     zoomIntent: ZoomIntent,
-    options?: ReaderActionOptions,
+    options?: ZoomIntentOptions,
   ): Promise<ZoomIntent>;
   applyRelativeZoom?(
     filePath: string,
@@ -128,6 +135,11 @@ export interface ReaderActionOptions {
   readonly isCancelled?: () => boolean;
 }
 
+/** A Zoom Intent change may keep the content under a viewport point in place. */
+export interface ZoomIntentOptions extends ReaderActionOptions {
+  readonly focalPoint?: ViewportPoint;
+}
+
 export type ReaderAction =
   | {
       type: 'activateDocument';
@@ -147,6 +159,8 @@ export type ReaderAction =
   | { type: 'goToPreviousPage'; filePath?: string }
   | { type: 'settleReadingPosition'; filePath: string; readingPosition: ReadingPosition }
   | { type: 'setZoomIntent'; zoomIntent: ZoomIntent; filePath?: string }
+  /** Two-finger double tap (macOS). The focal point is in viewport CSS pixels, top-left origin. */
+  | { type: 'smartZoom'; focalPoint: ViewportPoint; filePath?: string }
   | { type: 'zoomIn'; filePath?: string }
   | { type: 'zoomOut'; filePath?: string }
   | { type: 'setViewMode'; viewMode: ViewMode; filePath?: string }
@@ -619,6 +633,12 @@ export function createReaderActions({
   };
 
   const navigationHistories = createNavigationHistories();
+  const zoomMemory = createZoomMemory();
+  for (const document of normalizedInitialSession.documents) {
+    if (document.visualState) {
+      zoomMemory.remember(document.filePath, document.visualState.zoomIntent);
+    }
+  }
   /** How a move to a Reading Position affects Navigation History. */
   type HistoryEffect = 'none' | 'record' | NavigationDirection;
   /**
@@ -891,6 +911,7 @@ export function createReaderActions({
     if (document.visualState && visualStatesEqual(document.visualState, visualState)) {
       return { status: 'no-op', revision: latest.revision };
     }
+    zoomMemory.remember(filePath, visualState.zoomIntent);
     const documents = latest.documents.map((item) =>
       item.filePath === filePath
         ? {
@@ -1010,6 +1031,7 @@ export function createReaderActions({
 
       for (const [requestedPath, canonicalPath] of canonicalByRequestedPath) {
         navigationHistories.rename(requestedPath, canonicalPath);
+        zoomMemory.rename(requestedPath, canonicalPath);
       }
       return commit(
         { schemaVersion: READING_SESSION_SCHEMA_VERSION, activeDocumentPath, documents },
@@ -1119,6 +1141,7 @@ export function createReaderActions({
           const latestTransition = closeDocumentTransition(latest, action.filePath);
           if (!latestTransition) return { status: 'no-op', revision: latest.revision };
           navigationHistories.discard(action.filePath);
+          zoomMemory.discard(action.filePath);
           const outcome = await commit(
             { schemaVersion: READING_SESSION_SCHEMA_VERSION, ...latestTransition },
             'immediate',
@@ -1425,6 +1448,7 @@ export function createReaderActions({
           if (oldSource) void pdfSaveAdapter.releaseSource?.(oldSource).catch(() => undefined);
           editing.markSaved(exportedRevision);
           navigationHistories.rename(filePath, selected.canonicalPath);
+          zoomMemory.rename(filePath, selected.canonicalPath);
           const latest = session.snapshot();
           return commit(
             {
@@ -1992,8 +2016,8 @@ export function createReaderActions({
         );
       }
 
-      if (action.type === 'setZoomIntent') {
-        if (!validZoomIntent(action.zoomIntent)) {
+      if (action.type === 'setZoomIntent' || action.type === 'smartZoom') {
+        if (action.type === 'setZoomIntent' && !validZoomIntent(action.zoomIntent)) {
           return { status: 'no-op', revision: revision() };
         }
 
@@ -2006,10 +2030,14 @@ export function createReaderActions({
               expectedGeneration,
               options,
               async (current, projectionOptions) => {
+                const requestedZoomIntent =
+                  action.type === 'smartZoom'
+                    ? zoomMemory.smartZoomTarget(filePath, current.zoomIntent)
+                    : action.zoomIntent;
                 if (
-                  action.zoomIntent.kind === 'manual' &&
+                  requestedZoomIntent.kind === 'manual' &&
                   current.zoomIntent.kind === 'manual' &&
-                  current.zoomIntent.scale === action.zoomIntent.scale
+                  current.zoomIntent.scale === requestedZoomIntent.scale
                 ) {
                   return null;
                 }
@@ -2018,8 +2046,10 @@ export function createReaderActions({
                 }
                 const zoomIntent = await projection.applyZoomIntent(
                   filePath,
-                  action.zoomIntent,
-                  projectionOptions,
+                  requestedZoomIntent,
+                  action.type === 'smartZoom'
+                    ? { ...projectionOptions, focalPoint: action.focalPoint }
+                    : projectionOptions,
                 );
                 return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
               },
