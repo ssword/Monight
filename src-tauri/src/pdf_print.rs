@@ -2,7 +2,7 @@
 //! WKWebView's JavaScript iframe print call does not open a macOS print panel.
 
 use objc2::{rc::Retained, AnyThread, MainThreadMarker};
-use objc2_app_kit::{NSPaperOrientation, NSPrintInfo};
+use objc2_app_kit::{NSPaperOrientation, NSPrintInfo, NSPrintOperation, NSPrintPanelOptions};
 use objc2_foundation::{NSCopying, NSData, NSString};
 use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPrintScalingMode};
 
@@ -53,8 +53,22 @@ pub(super) fn run_print(
     show_panels: bool,
     main_thread: MainThreadMarker,
 ) -> Result<(), String> {
-    // SAFETY: called on Tauri's main thread; all retained PDFKit/AppKit objects
-    // outlive the synchronous print operation.
+    let operation = print_operation(document, title, print_info, show_panels, main_thread)?;
+    // A cancelled panel is a normal outcome. Neither completion nor cancellation
+    // changes the source Document or acknowledges its unsaved edits.
+    operation.runOperation();
+    Ok(())
+}
+
+pub(super) fn print_operation(
+    document: &PDFDocument,
+    title: &str,
+    print_info: &NSPrintInfo,
+    show_panels: bool,
+    main_thread: MainThreadMarker,
+) -> Result<Retained<NSPrintOperation>, String> {
+    // SAFETY: called on the main thread; the operation retains its own copy of
+    // the print info and the document for as long as it runs.
     unsafe {
         let operation = document
             .printOperationForPrintInfo_scalingMode_autoRotate(
@@ -68,10 +82,16 @@ pub(super) fn run_print(
         operation.setJobTitle(Some(&NSString::from_str(title)));
         operation.setShowsPrintPanel(show_panels);
         operation.setShowsProgressPanel(show_panels);
-        // A cancelled panel is a normal outcome. Neither completion nor cancellation
-        // changes the source Document or acknowledges its unsaved edits.
-        operation.runOperation();
-        Ok(())
+        // PDFKit's panel offers only copies, page range and preview. Show the
+        // page setup too, so the reader sees the orientation the Document opened
+        // with and can change it or the paper.
+        let panel = operation.printPanel();
+        panel.setOptions(
+            panel.options()
+                | NSPrintPanelOptions::ShowsOrientation
+                | NSPrintPanelOptions::ShowsPaperSize,
+        );
+        Ok(operation)
     }
 }
 

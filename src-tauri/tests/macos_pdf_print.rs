@@ -12,7 +12,8 @@ fn main() {}
 fn main() {
     use objc2::{runtime::ProtocolObject, AnyThread, MainThreadMarker};
     use objc2_app_kit::{
-        NSApplication, NSPaperOrientation, NSPrintInfo, NSPrintJobSavingURL, NSPrintSaveJob,
+        NSApplication, NSPaperOrientation, NSPrintInfo, NSPrintJobSavingURL, NSPrintPanelOptions,
+        NSPrintSaveJob,
     };
     use objc2_foundation::{NSData, NSSize, NSString, NSStringCompareOptions, NSURL};
     use objc2_pdf_kit::{PDFDisplayBox, PDFDocument};
@@ -110,6 +111,49 @@ fn main() {
         )
         .unwrap();
         assert_printed(&landscape_url, NSPaperOrientation::Landscape);
+
+        // A page that is landscape by its own size, with no saved rotation, prints
+        // on landscape paper.
+        let landscape_page =
+            pdf_print::prepare_document(include_bytes!("fixtures/landscape-a4.pdf")).unwrap();
+        let landscape_info = pdf_print::print_info_for(&landscape_page, &info);
+        assert_eq!(landscape_info.orientation(), NSPaperOrientation::Landscape);
+        let landscape_page_url = file_url("landscape-page.pdf");
+        save_to(&landscape_info, &landscape_page_url);
+        pdf_print::run_print(
+            &landscape_page,
+            "Landscape page",
+            &landscape_info,
+            false,
+            main_thread,
+        )
+        .unwrap();
+        let printed = PDFDocument::initWithURL(PDFDocument::alloc(), &landscape_page_url)
+            .expect("native PDF export failed");
+        let paper = printed
+            .pageAtIndex(0)
+            .unwrap()
+            .boundsForBox(PDFDisplayBox::CropBox);
+        assert!(
+            paper.size.width > paper.size.height,
+            "expected landscape output, got {paper:?}"
+        );
+
+        // The panel shows the page setup, so the reader sees the orientation the
+        // Document opened with and can change it.
+        let options = pdf_print::print_operation(
+            &landscape_page,
+            "Landscape page",
+            &landscape_info,
+            true,
+            main_thread,
+        )
+        .unwrap()
+        .printPanel()
+        .options();
+        assert!(options.contains(NSPrintPanelOptions::ShowsOrientation));
+        assert!(options.contains(NSPrintPanelOptions::ShowsPaperSize));
+        assert!(options.contains(NSPrintPanelOptions::ShowsPreview));
 
         // A portrait Document stays portrait even when the settings were last landscape.
         let portrait = pdf_print::prepare_document(source).unwrap();
