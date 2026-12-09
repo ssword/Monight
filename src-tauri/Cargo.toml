@@ -15,6 +15,10 @@ crate-type = ["staticlib", "cdylib", "lib"]
 name = "macos_pdf_print"
 harness = false
 
+[[test]]
+name = "macos_print_probe"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "~2.6.0", features = [] }
 
@@ -44,7 +48,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-pdf-kit = { version = "0.3", default-features = false, features = ["PDFDocument", "PDFPage", "PDFAnnotation", "objc2-app-kit"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSPrintPanel"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSURL"] }
 objc2-pdf-kit = { version = "0.3", default-features = false, features = ["PDFSelection"] }
 
