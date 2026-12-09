@@ -2,15 +2,16 @@
 //! WKWebView's JavaScript iframe print call does not open a macOS print panel.
 
 use objc2::{rc::Retained, AnyThread, MainThreadMarker};
-use objc2_app_kit::NSPrintInfo;
+use objc2_app_kit::{NSPrintInfo, NSPrintOperation, NSPrintPanelOptions};
 use objc2_foundation::{NSData, NSString};
 use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
 
 /// Must run on the application main thread. No source or temporary file is written.
 pub fn print(bytes: &[u8], title: &str) -> Result<(), String> {
     let main_thread = MainThreadMarker::new().ok_or("PDF printing requires the main thread")?;
+    let document = prepare_document(bytes)?;
     run_print(
-        bytes,
+        &document,
         title,
         &NSPrintInfo::sharedPrintInfo(),
         true,
@@ -19,36 +20,57 @@ pub fn print(bytes: &[u8], title: &str) -> Result<(), String> {
 }
 
 pub(super) fn run_print(
-    bytes: &[u8],
+    document: &PDFDocument,
     title: &str,
     print_info: &NSPrintInfo,
     show_panels: bool,
     main_thread: MainThreadMarker,
 ) -> Result<(), String> {
-    // SAFETY: called on Tauri's main thread; NSData copies the supplied bytes and
-    // all retained PDFKit/AppKit objects outlive the synchronous print operation.
+    let operation = print_operation(document, title, print_info, show_panels, main_thread)?;
+    // A cancelled panel is a normal outcome. Neither completion nor cancellation
+    // changes the source Document or acknowledges its unsaved edits.
+    operation.runOperation();
+    Ok(())
+}
+
+pub(super) fn print_operation(
+    document: &PDFDocument,
+    title: &str,
+    print_info: &NSPrintInfo,
+    show_panels: bool,
+    main_thread: MainThreadMarker,
+) -> Result<Retained<NSPrintOperation>, String> {
+    // SAFETY: called on the main thread; the operation retains its own copy of
+    // the print info and the document for as long as it runs.
     unsafe {
-        let document = prepare_document(bytes)?;
         let operation = document
             .printOperationForPrintInfo_scalingMode_autoRotate(
                 Some(print_info),
-                // Fit each page to the paper without changing its saved rotation.
-                PDFPrintScalingMode::PageScaleDownToFit,
-                false,
+                // Like Preview: turn each page to best fit the paper, then scale it
+                // up or down so the whole page fills the printable area. A small
+                // landscape receipt prints large on portrait paper, and nothing
+                // is clipped (#147).
+                PDFPrintScalingMode::PageScaleToFit,
+                true,
                 main_thread,
             )
             .ok_or("Unable to create the native PDF print operation")?;
         operation.setJobTitle(Some(&NSString::from_str(title)));
         operation.setShowsPrintPanel(show_panels);
         operation.setShowsProgressPanel(show_panels);
-        // A cancelled panel is a normal outcome. Neither completion nor cancellation
-        // changes the source Document or acknowledges its unsaved edits.
-        operation.runOperation();
-        Ok(())
+        // PDFKit's panel offers only copies, page range and preview. Show the
+        // page setup too, so the reader can change the paper and its orientation.
+        let panel = operation.printPanel();
+        panel.setOptions(
+            panel.options()
+                | NSPrintPanelOptions::ShowsOrientation
+                | NSPrintPanelOptions::ShowsPaperSize,
+        );
+        Ok(operation)
     }
 }
 
-fn prepare_document(bytes: &[u8]) -> Result<Retained<PDFDocument>, String> {
+pub(super) fn prepare_document(bytes: &[u8]) -> Result<Retained<PDFDocument>, String> {
     // SAFETY: NSData owns its copy and each PDFKit object remains confined to
     // this thread. This separate document is never serialized over the source.
     unsafe {
