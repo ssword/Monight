@@ -2,33 +2,60 @@
 //! WKWebView's JavaScript iframe print call does not open a macOS print panel.
 
 use objc2::{rc::Retained, AnyThread, MainThreadMarker};
-use objc2_app_kit::NSPrintInfo;
-use objc2_foundation::{NSData, NSString};
-use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
+use objc2_app_kit::{NSPaperOrientation, NSPrintInfo};
+use objc2_foundation::{NSCopying, NSData, NSString};
+use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPrintScalingMode};
 
 /// Must run on the application main thread. No source or temporary file is written.
 pub fn print(bytes: &[u8], title: &str) -> Result<(), String> {
     let main_thread = MainThreadMarker::new().ok_or("PDF printing requires the main thread")?;
-    run_print(
-        bytes,
-        title,
-        &NSPrintInfo::sharedPrintInfo(),
-        true,
-        main_thread,
-    )
+    let document = prepare_document(bytes)?;
+    let print_info = print_info_for(&document, &NSPrintInfo::sharedPrintInfo());
+    run_print(&document, title, &print_info, true, main_thread)
+}
+
+/// A copy of `base` whose orientation matches the Document's first page as it
+/// is displayed, so a landscape Document opens the print panel in landscape.
+/// The copy keeps the reader's other settings without changing `base`, which
+/// the next Document starts from.
+pub(super) fn print_info_for(document: &PDFDocument, base: &NSPrintInfo) -> Retained<NSPrintInfo> {
+    let print_info = base.copy();
+    // SAFETY: the page is retained for the duration of these reads.
+    unsafe {
+        if let Some(page) = document.pageAtIndex(0) {
+            let size = page.boundsForBox(PDFDisplayBox::CropBox).size;
+            print_info.setOrientation(orientation_for(size.width, size.height, page.rotation()));
+        }
+    }
+    print_info
+}
+
+/// Landscape when the page is wider than tall after its saved rotation.
+/// A square page counts as portrait.
+fn orientation_for(width: f64, height: f64, rotation: isize) -> NSPaperOrientation {
+    let quarter_turned = rotation.rem_euclid(180) == 90;
+    let (width, height) = if quarter_turned {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    if width > height {
+        NSPaperOrientation::Landscape
+    } else {
+        NSPaperOrientation::Portrait
+    }
 }
 
 pub(super) fn run_print(
-    bytes: &[u8],
+    document: &PDFDocument,
     title: &str,
     print_info: &NSPrintInfo,
     show_panels: bool,
     main_thread: MainThreadMarker,
 ) -> Result<(), String> {
-    // SAFETY: called on Tauri's main thread; NSData copies the supplied bytes and
-    // all retained PDFKit/AppKit objects outlive the synchronous print operation.
+    // SAFETY: called on Tauri's main thread; all retained PDFKit/AppKit objects
+    // outlive the synchronous print operation.
     unsafe {
-        let document = prepare_document(bytes)?;
         let operation = document
             .printOperationForPrintInfo_scalingMode_autoRotate(
                 Some(print_info),
@@ -48,7 +75,7 @@ pub(super) fn run_print(
     }
 }
 
-fn prepare_document(bytes: &[u8]) -> Result<Retained<PDFDocument>, String> {
+pub(super) fn prepare_document(bytes: &[u8]) -> Result<Retained<PDFDocument>, String> {
     // SAFETY: NSData owns its copy and each PDFKit object remains confined to
     // this thread. This separate document is never serialized over the source.
     unsafe {
@@ -136,6 +163,21 @@ mod tests {
             assert!(!hidden_highlight.shouldDisplay());
             assert!(!hidden_highlight.shouldPrint());
         }
+    }
+
+    #[test]
+    fn orientation_follows_the_page_as_displayed() {
+        const PORTRAIT: NSPaperOrientation = NSPaperOrientation::Portrait;
+        const LANDSCAPE: NSPaperOrientation = NSPaperOrientation::Landscape;
+        assert_eq!(orientation_for(612.0, 792.0, 0), PORTRAIT);
+        assert_eq!(orientation_for(792.0, 612.0, 0), LANDSCAPE);
+        assert_eq!(orientation_for(612.0, 792.0, 180), PORTRAIT);
+        for rotation in [90, 270, -90, 450] {
+            assert_eq!(orientation_for(612.0, 792.0, rotation), LANDSCAPE);
+            assert_eq!(orientation_for(792.0, 612.0, rotation), PORTRAIT);
+        }
+        assert_eq!(orientation_for(600.0, 600.0, 0), PORTRAIT);
+        assert_eq!(orientation_for(600.0, 600.0, 90), PORTRAIT);
     }
 
     #[test]
