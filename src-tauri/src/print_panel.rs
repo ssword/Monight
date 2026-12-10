@@ -95,8 +95,10 @@ pub struct PrintViewIvars {
     options: SharedOptions,
     /// The print settings the view was made for, used when no operation is running.
     print_info: Retained<NSPrintInfo>,
-    /// Note (Text) annotations visible in the Document; Show Notes decides whether they print.
-    notes: Vec<Retained<PDFAnnotation>>,
+    /// Each page's note (Text) annotations that are visible in the Document.
+    /// PDFKit's page drawing leaves notes out, so the view draws them itself
+    /// when Show Notes is on.
+    notes: Vec<Vec<Retained<PDFAnnotation>>>,
 }
 
 define_class!(
@@ -133,12 +135,10 @@ define_class!(
             };
             let context = context.CGContext();
             let options = self.ivars().options.get();
-            for note in &self.ivars().notes {
+            // Notes never come with the page drawing; see `draw_notes`.
+            for note in self.ivars().notes.iter().flatten() {
                 // SAFETY: the notes belong to this view's own copy of the Document.
-                unsafe {
-                    note.setShouldDisplay(options.show_notes);
-                    note.setShouldPrint(options.show_notes);
-                }
+                unsafe { show_note(note, false) };
             }
             for index in 0..self.page_count() {
                 let sheet = self.sheet_rect(index);
@@ -242,8 +242,44 @@ impl PrintView {
             // SAFETY: drawWithBox:toContext: draws the page as displayed (its saved
             // rotation applied), with the box's lower left at the origin.
             unsafe { page.drawWithBox_toContext(PDFDisplayBox::CropBox, context.unwrap()) };
+            if options.show_notes {
+                self.draw_notes(context.unwrap(), index, &page);
+            }
             CGContext::restore_g_state(context);
         }
+    }
+}
+
+impl PrintView {
+    /// Draws page `index`'s notes where the page drawing put the page: in the
+    /// page's own space, mapped into the displayed box by the page's transform.
+    fn draw_notes(&self, context: &CGContext, index: usize, page: &objc2_pdf_kit::PDFPage) {
+        let Some(notes) = self.ivars().notes.get(index) else {
+            return;
+        };
+        let context_ref = Some(context);
+        CGContext::save_g_state(context_ref);
+        // SAFETY: the page and its notes belong to this view's own copy of the Document.
+        unsafe {
+            CGContext::concat_ctm(context_ref, page.transformForBox(PDFDisplayBox::CropBox));
+            for note in notes {
+                show_note(note, true);
+                note.drawWithBox_inContext(PDFDisplayBox::CropBox, context);
+                show_note(note, false);
+            }
+        }
+        CGContext::restore_g_state(context_ref);
+    }
+}
+
+/// Whether a note displays and prints.
+///
+/// # Safety
+/// The note must belong to a document used only on this thread.
+unsafe fn show_note(note: &PDFAnnotation, shown: bool) {
+    unsafe {
+        note.setShouldDisplay(shown);
+        note.setShouldPrint(shown);
     }
 }
 
@@ -270,23 +306,24 @@ fn intersects(a: NSRect, b: NSRect) -> bool {
         && b.origin.y < a.origin.y + a.size.height
 }
 
-/// The note annotations a reader can see in the Document.
-fn visible_notes(document: &PDFDocument) -> Vec<Retained<PDFAnnotation>> {
+/// Each page's note annotations that a reader can see in the Document.
+fn visible_notes(document: &PDFDocument) -> Vec<Vec<Retained<PDFAnnotation>>> {
     let mut notes = Vec::new();
     // SAFETY: reading the annotations of a retained document on the main thread.
     unsafe {
         for index in 0..document.pageCount() {
-            let Some(page) = document.pageAtIndex(index) else {
-                continue;
-            };
-            for annotation in page.annotations() {
-                let is_note = annotation
-                    .r#type()
-                    .is_some_and(|kind| kind.to_string() == "Text");
-                if is_note && annotation.shouldDisplay() {
-                    notes.push(annotation);
+            let mut page_notes = Vec::new();
+            if let Some(page) = document.pageAtIndex(index) {
+                for annotation in page.annotations() {
+                    let is_note = annotation
+                        .r#type()
+                        .is_some_and(|kind| kind.to_string() == "Text");
+                    if is_note && annotation.shouldDisplay() {
+                        page_notes.push(annotation);
+                    }
                 }
             }
+            notes.push(page_notes);
         }
     }
     notes
