@@ -319,12 +319,6 @@ fn main() {
             "no-markup.pdf",
             PrintOptions::default(),
         ));
-        println!(
-            "PROBE notes: on!=off {} off==no_notes {} off!=no_markup {}",
-            notes_on != notes_off,
-            notes_off == no_notes,
-            notes_off != no_markup
-        );
         assert!(notes_on != notes_off, "Show Notes on must print the notes");
         assert!(
             notes_off == no_notes,

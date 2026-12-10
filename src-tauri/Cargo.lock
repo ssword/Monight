@@ -2653,7 +2653,6 @@ dependencies = [
  "bitflags 2.10.0",
  "objc2",
  "objc2-app-kit",
- "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
 ]

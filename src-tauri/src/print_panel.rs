@@ -12,7 +12,9 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::{
+    define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
+};
 use objc2_app_kit::{
     NSButton, NSControlStateValueOff, NSControlStateValueOn, NSGraphicsContext, NSPopUpButton,
     NSPrintInfo, NSPrintOperation, NSPrintPanelAccessorizing,
@@ -24,7 +26,7 @@ use objc2_foundation::{
     ns_string, NSArray, NSDictionary, NSInteger, NSPoint, NSRange, NSRect, NSSet, NSSize, NSString,
     NSUserDefaults,
 };
-use objc2_pdf_kit::{PDFAnnotation, PDFDisplayBox, PDFDocument};
+use objc2_pdf_kit::{PDFDisplayBox, PDFDocument};
 
 use crate::print_layout::{self, PrintOptions, Scaling, COPIES_PER_PAGE};
 
@@ -95,10 +97,10 @@ pub struct PrintViewIvars {
     options: SharedOptions,
     /// The print settings the view was made for, used when no operation is running.
     print_info: Retained<NSPrintInfo>,
-    /// Each page's note (Text) annotations that are visible in the Document.
-    /// PDFKit's page drawing leaves notes out, so the view draws them itself
-    /// when Show Notes is on.
-    notes: Vec<Vec<Retained<PDFAnnotation>>>,
+    /// The Document without its note (Text) annotations, drawn when Show Notes is
+    /// off. PDFKit draws a page's notes whatever their display and print flags, so
+    /// leaving them out takes a copy without them.
+    without_notes: Retained<PDFDocument>,
 }
 
 define_class!(
@@ -135,11 +137,6 @@ define_class!(
             };
             let context = context.CGContext();
             let options = self.ivars().options.get();
-            // Notes never come with the page drawing; see `draw_notes`.
-            for note in self.ivars().notes.iter().flatten() {
-                // SAFETY: the notes belong to this view's own copy of the Document.
-                unsafe { show_note(note, false) };
-            }
             for index in 0..self.page_count() {
                 let sheet = self.sheet_rect(index);
                 if !intersects(sheet, dirty) {
@@ -158,12 +155,12 @@ impl PrintView {
         print_info: &NSPrintInfo,
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
-        let notes = visible_notes(document);
+        let without_notes = without_notes(document).unwrap_or_else(|| document.retain());
         let this = Self::alloc(mtm).set_ivars(PrintViewIvars {
             document: document.retain(),
             options,
             print_info: print_info.retain(),
-            notes,
+            without_notes,
         });
         let paper = print_info.paperSize();
         // SAFETY: initWithFrame: is NSView's designated initializer.
@@ -212,8 +209,14 @@ impl PrintView {
     }
 
     fn draw_sheet(&self, context: &CGContext, index: usize, sheet: NSRect, options: &PrintOptions) {
-        // SAFETY: the page belongs to the retained document and is drawn on the main thread.
-        let Some(page) = (unsafe { self.ivars().document.pageAtIndex(index) }) else {
+        let ivars = self.ivars();
+        let document = if options.show_notes {
+            &ivars.document
+        } else {
+            &ivars.without_notes
+        };
+        // SAFETY: the page belongs to a retained document and is drawn on the main thread.
+        let Some(page) = (unsafe { document.pageAtIndex(index) }) else {
             return;
         };
         let displayed = displayed_size(&page);
@@ -242,44 +245,8 @@ impl PrintView {
             // SAFETY: drawWithBox:toContext: draws the page as displayed (its saved
             // rotation applied), with the box's lower left at the origin.
             unsafe { page.drawWithBox_toContext(PDFDisplayBox::CropBox, context.unwrap()) };
-            if options.show_notes {
-                self.draw_notes(context.unwrap(), index, &page);
-            }
             CGContext::restore_g_state(context);
         }
-    }
-}
-
-impl PrintView {
-    /// Draws page `index`'s notes where the page drawing put the page: in the
-    /// page's own space, mapped into the displayed box by the page's transform.
-    fn draw_notes(&self, context: &CGContext, index: usize, page: &objc2_pdf_kit::PDFPage) {
-        let Some(notes) = self.ivars().notes.get(index) else {
-            return;
-        };
-        let context_ref = Some(context);
-        CGContext::save_g_state(context_ref);
-        // SAFETY: the page and its notes belong to this view's own copy of the Document.
-        unsafe {
-            CGContext::concat_ctm(context_ref, page.transformForBox(PDFDisplayBox::CropBox));
-            for note in notes {
-                show_note(note, true);
-                note.drawWithBox_inContext(PDFDisplayBox::CropBox, context);
-                show_note(note, false);
-            }
-        }
-        CGContext::restore_g_state(context_ref);
-    }
-}
-
-/// Whether a note displays and prints.
-///
-/// # Safety
-/// The note must belong to a document used only on this thread.
-unsafe fn show_note(note: &PDFAnnotation, shown: bool) {
-    unsafe {
-        note.setShouldDisplay(shown);
-        note.setShouldPrint(shown);
     }
 }
 
@@ -306,27 +273,34 @@ fn intersects(a: NSRect, b: NSRect) -> bool {
         && b.origin.y < a.origin.y + a.size.height
 }
 
-/// Each page's note annotations that a reader can see in the Document.
-fn visible_notes(document: &PDFDocument) -> Vec<Vec<Retained<PDFAnnotation>>> {
-    let mut notes = Vec::new();
-    // SAFETY: reading the annotations of a retained document on the main thread.
+/// A copy of `document` without its note (Text) annotations, saved and opened
+/// again so PDFKit has no trace of them. `None` if the copy can't be made.
+fn without_notes(document: &PDFDocument) -> Option<Retained<PDFDocument>> {
+    let reopen = |document: &PDFDocument| {
+        // SAFETY: serializing and opening in-memory documents on the main thread.
+        unsafe {
+            let data = document.dataRepresentation()?;
+            PDFDocument::initWithData(PDFDocument::alloc(), &data)
+        }
+    };
+    let copy = reopen(document)?;
+    // SAFETY: the copy is this view's own and used only on the main thread.
     unsafe {
-        for index in 0..document.pageCount() {
-            let mut page_notes = Vec::new();
-            if let Some(page) = document.pageAtIndex(index) {
-                for annotation in page.annotations() {
-                    let is_note = annotation
-                        .r#type()
-                        .is_some_and(|kind| kind.to_string() == "Text");
-                    if is_note && annotation.shouldDisplay() {
-                        page_notes.push(annotation);
-                    }
+        for index in 0..copy.pageCount() {
+            let Some(page) = copy.pageAtIndex(index) else {
+                continue;
+            };
+            for annotation in page.annotations() {
+                if annotation
+                    .r#type()
+                    .is_some_and(|kind| kind.to_string() == "Text")
+                {
+                    page.removeAnnotation(&annotation);
                 }
             }
-            notes.push(page_notes);
         }
     }
-    notes
+    reopen(&copy)
 }
 
 // ---------------------------------------------------------------------------
