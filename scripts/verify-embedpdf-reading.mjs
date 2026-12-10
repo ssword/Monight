@@ -871,16 +871,25 @@ async function sampleZooms(page, type, count) {
       );
       const first = pageElements()[index].getBoundingClientRect();
       const fraction = (top - first.top) / first.height;
+      // Counts every frame the engine paints. A busy engine can handle the message below only
+      // after the next frame, so the readings may skip frames; the count says how many.
+      let painted = 0;
+      let recording = true;
+      const countFrame = () => {
+        painted += 1;
+        if (recording) requestAnimationFrame(countFrame);
+      };
+      requestAnimationFrame(countFrame);
       const read = () => {
         const rect = pageElements()[index].getBoundingClientRect();
         return {
           t: Math.round(performance.now()),
+          frame: painted,
           height: rect.height,
           pivotY: rect.top + fraction * rect.height,
         };
       };
       const frames = [read()];
-      let recording = true;
       // Read once the frame has been painted: a message posted from the frame callback is handled
       // after the frame's scroll, layout and paint steps, so it sees what the reader saw.
       const channel = new MessageChannel();
@@ -912,6 +921,10 @@ async function sampleZooms(page, type, count) {
 /**
  * From the moment of the request to the end, every painted frame shows the page between its old
  * and its final size, never going backwards, and no single frame covers most of the change.
+ *
+ * The series reads `time#paintedFrame:height`. A busy engine can paint frames between two
+ * readings (#180); a step across them is several frames' progress, so only readings of
+ * consecutive frames are held to the single-frame limit.
  */
 function assertEasedZoom({ frames }, label, { direction = 1, inBetween = 2 } = {}) {
   // Looking along the direction of the zoom, the size only grows.
@@ -919,7 +932,9 @@ function assertEasedZoom({ frames }, label, { direction = 1, inBetween = 2 } = {
   const start = heights[0];
   const end = heights[heights.length - 1];
   const span = end - start;
-  const series = frames.map((frame, i) => `${frame.t}:${Math.round(heights[i])}`).join(',');
+  const series = frames
+    .map((frame, i) => `${frame.t}#${frame.frame}:${Math.round(heights[i])}`)
+    .join(',');
   assert.ok(span > 20, `${label}: the zoom must change the page size (${start} to ${end})`);
   heights.forEach((height, i) => {
     assert.ok(
@@ -928,14 +943,23 @@ function assertEasedZoom({ frames }, label, { direction = 1, inBetween = 2 } = {
     );
     if (i === 0) return;
     assert.ok(height >= heights[i - 1] - 0.5, `${label}: frame ${i} went backwards: ${series}`);
+    if (frames[i].frame - frames[i - 1].frame > 1) return;
     assert.ok(
       height - heights[i - 1] <= 0.6 * span,
       `${label}: frame ${i} jumped most of the way at once: ${series}`,
     );
   });
+  const isBetween = (height) => height > start + 0.05 * span && height < end - 0.05 * span;
+  // While the page eases (from the last reading at the old size to the first at the new one), a
+  // busy engine may paint frames that were not read, so some in-between frames go unseen. One
+  // seen is still proof of easing: a zoom that jumps never paints an in-between frame.
+  const easingFrom = heights.findLastIndex((height) => height <= start + 0.05 * span);
+  const easingTo = heights.findIndex((height) => height >= end - 0.05 * span);
+  const unseenFrames = frames
+    .slice(easingFrom + 1, easingTo + 1)
+    .some((frame, i) => frame.frame - frames[easingFrom + i].frame > 1);
   assert.ok(
-    heights.filter((height) => height > start + 0.05 * span && height < end - 0.05 * span).length >=
-      inBetween,
+    heights.filter(isBetween).length >= (unseenFrames ? 1 : inBetween),
     `${label}: too few in-between frames: ${series}`,
   );
 }
