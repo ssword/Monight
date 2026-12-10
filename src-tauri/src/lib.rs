@@ -16,9 +16,15 @@ mod external_reader_contract;
 mod menu;
 #[cfg(target_os = "macos")]
 mod pdf_print;
+#[cfg(target_os = "macos")]
+mod print_panel;
+// Used by the macOS print view; plain geometry, so its tests run everywhere.
 mod pdf_replace;
 mod pdf_save;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod print_layout;
 mod recovery_drafts;
+mod smart_zoom;
 #[cfg(test)]
 mod test_support;
 
@@ -368,6 +374,9 @@ pub fn run() {
             }
 
             let app_handle = app.handle();
+
+            #[cfg(target_os = "macos")]
+            smart_zoom::install(app_handle);
 
             // Create and set application menu
             let menu = menu::create_menu(app.handle())?;

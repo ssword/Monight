@@ -97,6 +97,7 @@ describe('Tauri drag and drop events', () => {
     updatePrintMenuState: vi.fn(async () => undefined),
     dispatchReaderAction: vi.fn(async () => undefined),
     runReaderCommand: vi.fn(async () => true),
+    smartZoom: vi.fn(),
     ...overrides,
   });
 
@@ -281,6 +282,31 @@ describe('Tauri drag and drop events', () => {
     await mocks.getListener('keybinds-changed')?.();
 
     expect(reloadKeybinds).toHaveBeenCalledOnce();
+  });
+
+  it('forwards the native Smart Zoom event to the trackpad input adapter', async () => {
+    const smartZoom = vi.fn();
+    await setupTauriListeners(context({ smartZoom }));
+
+    await mocks.getListener('smart-zoom')?.({ payload: { x: 120.5, y: 80 } });
+
+    expect(smartZoom).toHaveBeenCalledExactlyOnceWith({ x: 120.5, y: 80 });
+  });
+
+  it.each([
+    42,
+    null,
+    {},
+    { x: 1 },
+    { x: 'a', y: 2 },
+    { x: Number.NaN, y: 2 },
+  ])('ignores a malformed Smart Zoom payload %j', async (payload) => {
+    const smartZoom = vi.fn();
+    await setupTauriListeners(context({ smartZoom }));
+
+    await mocks.getListener('smart-zoom')?.({ payload });
+
+    expect(smartZoom).not.toHaveBeenCalled();
   });
 
   it('ignores a malformed Reader Command', async () => {

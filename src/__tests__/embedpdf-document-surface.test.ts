@@ -973,7 +973,7 @@ describe('EmbedPDF Document surface', () => {
 
     expect(runtime.applyFilter).toHaveBeenCalledWith('brightness(0.8)');
     expect(runtime.setViewMode).toHaveBeenCalledWith('continuous');
-    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' });
+    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, undefined);
     expect(PRESETS.slate).toBeDefined();
     expect('openSearch' in surface.rendering).toBe(false);
   });
@@ -1009,5 +1009,63 @@ describe('EmbedPDF Document surface', () => {
     await surface.runtime.destroy();
     await surface.rendering.setZoomIntent({ kind: 'manual', scale: 3 });
     expect(surface.rendering.getState().zoom).toBe(1);
+  });
+  it('passes a Smart Zoom focal point to the viewer with a Zoom Intent change', async () => {
+    const runtime = createViewerRuntime();
+    const factory = createEmbedPdfDocumentSurfaceFactory({ createViewer: async () => runtime });
+    const surface = await factory({
+      filePath: '/docs/report.pdf',
+      title: 'report.pdf',
+      bytes: new Uint8Array([1]),
+      callbacks: {
+        readingPositionObserved: vi.fn(),
+        readingPositionSettled: vi.fn(),
+        stateChanged: vi.fn(),
+        pageNavigationRequested: vi.fn(async () => undefined),
+        zoomIntentRequested: vi.fn(async () => undefined),
+      },
+    });
+
+    await surface.rendering.setZoomIntent({ kind: 'fit-width' }, { focalPoint: { x: 40, y: 900 } });
+    await surface.rendering.setZoomIntent({ kind: 'fit-page' });
+
+    expect(runtime.setZoomIntent).toHaveBeenNthCalledWith(
+      1,
+      { kind: 'fit-width' },
+      { focalPoint: { x: 40, y: 900 } },
+    );
+    expect(runtime.setZoomIntent).toHaveBeenNthCalledWith(2, { kind: 'fit-page' }, undefined);
+  });
+
+  it('forwards the Zoom Animation option to the viewer without waiting for the animation', async () => {
+    const runtime = createViewerRuntime();
+    const factory = createEmbedPdfDocumentSurfaceFactory({ createViewer: async () => runtime });
+    const surface = await factory({
+      filePath: '/docs/report.pdf',
+      title: 'report.pdf',
+      bytes: new Uint8Array([1]),
+      callbacks: {
+        readingPositionObserved: vi.fn(),
+        readingPositionSettled: vi.fn(),
+        stateChanged: vi.fn(),
+        pageNavigationRequested: vi.fn(async () => undefined),
+        zoomIntentRequested: vi.fn(async () => undefined),
+      },
+    });
+
+    await surface.rendering.zoomIn({ animate: true });
+    await surface.rendering.zoomOut({ animate: true });
+    await surface.rendering.setZoomIntent({ kind: 'fit-width' }, { animate: true });
+    await surface.rendering.setZoomIntent({ kind: 'actual-size' }, { animate: true });
+    await surface.rendering.fitToPage();
+    await surface.rendering.zoomIn();
+
+    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'actual-size' }, { animate: true });
+    // Only Slideshow fits to the page, and it stays instant: no presentation reaches the viewer.
+    expect(runtime.fitToPage).toHaveBeenCalledWith();
+    expect(runtime.zoomIn).toHaveBeenNthCalledWith(1, { animate: true });
+    expect(runtime.zoomOut).toHaveBeenCalledWith({ animate: true });
+    expect(runtime.setZoomIntent).toHaveBeenCalledWith({ kind: 'fit-width' }, { animate: true });
+    expect(runtime.zoomIn).toHaveBeenNthCalledWith(2, undefined);
   });
 });

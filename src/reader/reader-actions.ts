@@ -15,6 +15,7 @@ import {
   type PersistenceUrgency,
 } from './reading-session';
 import type { RecoveryDraftAdapter } from './recovery-drafts';
+import { createZoomMemory } from './zoom-memory';
 
 export interface ReadingPosition {
   readonly page: number;
@@ -27,6 +28,12 @@ export interface LegacyReadingPosition {
 }
 
 export type RestorableReadingPosition = ReadingPosition | LegacyReadingPosition;
+
+/** A point in viewport CSS pixels, top-left origin. */
+export interface ViewportPoint {
+  x: number;
+  y: number;
+}
 
 export type ZoomIntent =
   | { readonly kind: 'manual'; readonly scale: number }
@@ -105,12 +112,12 @@ export interface ReaderProjection {
   applyZoomIntent?(
     filePath: string,
     zoomIntent: ZoomIntent,
-    options?: ReaderActionOptions,
+    options?: ZoomIntentOptions,
   ): Promise<ZoomIntent>;
   applyRelativeZoom?(
     filePath: string,
     direction: 'in' | 'out',
-    options?: ReaderActionOptions,
+    options?: ZoomIntentOptions,
   ): Promise<ZoomIntent>;
   applyViewMode?(
     filePath: string,
@@ -127,6 +134,17 @@ export interface ReaderProjection {
 export interface ReaderActionOptions {
   readonly isCancelled?: () => boolean;
 }
+
+/**
+ * How a zoom change is presented: it may keep the content under a viewport point in place,
+ * and may play a Zoom Animation (ADR 0006). Both are presentation only.
+ */
+export interface ZoomPresentationOptions {
+  readonly focalPoint?: ViewportPoint;
+  readonly animate?: boolean;
+}
+
+export interface ZoomIntentOptions extends ReaderActionOptions, ZoomPresentationOptions {}
 
 export type ReaderAction =
   | {
@@ -146,7 +164,12 @@ export type ReaderAction =
   | { type: 'goToNextPage'; filePath?: string }
   | { type: 'goToPreviousPage'; filePath?: string }
   | { type: 'settleReadingPosition'; filePath: string; readingPosition: ReadingPosition }
-  | { type: 'setZoomIntent'; zoomIntent: ZoomIntent; filePath?: string }
+  // Every reader-chosen zoom animates (ADR 0006), so new reader inputs animate by default and
+  // `instant` is the opt-out. It marks a zoom the viewer has already presented itself (the
+  // pinch zoom-change notification reports a zoom that is already on screen): no Zoom Animation.
+  | { type: 'setZoomIntent'; zoomIntent: ZoomIntent; filePath?: string; instant?: boolean }
+  /** Two-finger double tap (macOS). The focal point is in viewport CSS pixels, top-left origin. */
+  | { type: 'smartZoom'; focalPoint: ViewportPoint; filePath?: string }
   | { type: 'zoomIn'; filePath?: string }
   | { type: 'zoomOut'; filePath?: string }
   | { type: 'setViewMode'; viewMode: ViewMode; filePath?: string }
@@ -356,6 +379,22 @@ function createDefaultVisualState(): ReadingSessionVisualState {
     zoomIntent: { kind: 'manual', scale: 1 },
     viewMode: 'single',
   };
+}
+
+/** A reader-chosen zoom plays a Zoom Animation (ADR 0006). */
+function animated(options: ReaderActionOptions): ZoomIntentOptions {
+  return { ...options, animate: true };
+}
+
+/** How a `setZoomIntent` or `smartZoom` is presented: Smart Zoom pivots on its focal point. */
+function zoomPresentation(
+  options: ReaderActionOptions,
+  action:
+    | { type: 'smartZoom'; focalPoint: ViewportPoint }
+    | { type: 'setZoomIntent'; instant?: boolean },
+): ZoomIntentOptions {
+  if (action.type === 'smartZoom') return { ...animated(options), focalPoint: action.focalPoint };
+  return action.instant ? options : animated(options);
 }
 
 function validZoomIntent(zoomIntent: ZoomIntent): boolean {
@@ -619,6 +658,12 @@ export function createReaderActions({
   };
 
   const navigationHistories = createNavigationHistories();
+  const zoomMemory = createZoomMemory();
+  for (const document of normalizedInitialSession.documents) {
+    if (document.visualState) {
+      zoomMemory.remember(document.filePath, document.visualState.zoomIntent);
+    }
+  }
   /** How a move to a Reading Position affects Navigation History. */
   type HistoryEffect = 'none' | 'record' | NavigationDirection;
   /**
@@ -891,6 +936,7 @@ export function createReaderActions({
     if (document.visualState && visualStatesEqual(document.visualState, visualState)) {
       return { status: 'no-op', revision: latest.revision };
     }
+    zoomMemory.remember(filePath, visualState.zoomIntent);
     const documents = latest.documents.map((item) =>
       item.filePath === filePath
         ? {
@@ -1010,6 +1056,7 @@ export function createReaderActions({
 
       for (const [requestedPath, canonicalPath] of canonicalByRequestedPath) {
         navigationHistories.rename(requestedPath, canonicalPath);
+        zoomMemory.rename(requestedPath, canonicalPath);
       }
       return commit(
         { schemaVersion: READING_SESSION_SCHEMA_VERSION, activeDocumentPath, documents },
@@ -1119,6 +1166,7 @@ export function createReaderActions({
           const latestTransition = closeDocumentTransition(latest, action.filePath);
           if (!latestTransition) return { status: 'no-op', revision: latest.revision };
           navigationHistories.discard(action.filePath);
+          zoomMemory.discard(action.filePath);
           const outcome = await commit(
             { schemaVersion: READING_SESSION_SCHEMA_VERSION, ...latestTransition },
             'immediate',
@@ -1425,6 +1473,7 @@ export function createReaderActions({
           if (oldSource) void pdfSaveAdapter.releaseSource?.(oldSource).catch(() => undefined);
           editing.markSaved(exportedRevision);
           navigationHistories.rename(filePath, selected.canonicalPath);
+          zoomMemory.rename(filePath, selected.canonicalPath);
           const latest = session.snapshot();
           return commit(
             {
@@ -1992,8 +2041,8 @@ export function createReaderActions({
         );
       }
 
-      if (action.type === 'setZoomIntent') {
-        if (!validZoomIntent(action.zoomIntent)) {
+      if (action.type === 'setZoomIntent' || action.type === 'smartZoom') {
+        if (action.type === 'setZoomIntent' && !validZoomIntent(action.zoomIntent)) {
           return { status: 'no-op', revision: revision() };
         }
 
@@ -2006,10 +2055,14 @@ export function createReaderActions({
               expectedGeneration,
               options,
               async (current, projectionOptions) => {
+                const requestedZoomIntent =
+                  action.type === 'smartZoom'
+                    ? zoomMemory.smartZoomTarget(filePath, current.zoomIntent)
+                    : action.zoomIntent;
                 if (
-                  action.zoomIntent.kind === 'manual' &&
+                  requestedZoomIntent.kind === 'manual' &&
                   current.zoomIntent.kind === 'manual' &&
-                  current.zoomIntent.scale === action.zoomIntent.scale
+                  current.zoomIntent.scale === requestedZoomIntent.scale
                 ) {
                   return null;
                 }
@@ -2018,8 +2071,8 @@ export function createReaderActions({
                 }
                 const zoomIntent = await projection.applyZoomIntent(
                   filePath,
-                  action.zoomIntent,
-                  projectionOptions,
+                  requestedZoomIntent,
+                  zoomPresentation(projectionOptions, action),
                 );
                 return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
               },
@@ -2040,7 +2093,7 @@ export function createReaderActions({
               const zoomIntent = await projection.applyRelativeZoom(
                 filePath,
                 action.type === 'zoomIn' ? 'in' : 'out',
-                projectionOptions,
+                animated(projectionOptions),
               );
               return validZoomIntent(zoomIntent) ? { ...current, zoomIntent } : null;
             },

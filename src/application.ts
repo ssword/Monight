@@ -55,6 +55,7 @@ import {
   externalOpenOptions,
   setupTauriListeners,
 } from './app/tauri-events';
+import { createTrackpadGestures, type TrackpadGestures } from './app/trackpad-gestures';
 import {
   applyToolbarVisibility,
   applyWindowChrome,
@@ -153,6 +154,7 @@ let bookmarks: BookmarkAuthority | null = null;
 let readerSidebar: ReaderSidebar | null = null;
 let markupToolbar: MarkupToolbar | null = null;
 let magnifier: Magnifier | null = null;
+let trackpadGestures: TrackpadGestures | null = null;
 let highlightButton: HighlightButton | null = null;
 let rotateButton: RotateButton | null = null;
 let annotationMenu: AnnotationMenu | null = null;
@@ -924,6 +926,13 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         isSlideshow: () => presentationController?.isActive() ?? false,
       });
       magnifier.observe(syncReaderMenu);
+      trackpadGestures = createTrackpadGestures({
+        host: pageArea,
+        isMac: isMacPlatform,
+        isSlideshow: () => presentationController?.isActive() ?? false,
+        dispatch: dispatchReaderAction,
+        viewMode: () => documentWorkspace?.activeRenderingState()?.viewMode ?? null,
+      });
     }
 
     // Initialize slider manager
@@ -1132,6 +1141,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         updatePrintMenuState((readerActions?.snapshot().documents.length ?? 0) > 0),
       dispatchReaderAction,
       runReaderCommand: (id) => readerMenu.run(id),
+      smartZoom: (point) => trackpadGestures?.smartZoom(point),
     });
 
     shutdown.markReady();

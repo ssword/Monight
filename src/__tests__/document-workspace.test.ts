@@ -823,6 +823,54 @@ describe('Document workspace adapter', () => {
     expect(workspace.intakeRuntime.isOpen('/docs/saved.pdf')).toBe(false);
   });
 
+  it('animates a reader-chosen zoom but projects restoration and a pinch notification instantly', async () => {
+    let callbacks: DocumentSurfaceCallbacks | undefined;
+    let surface: ControllableSurface | undefined;
+    const visualState = {
+      filterSettings: PRESETS.slate,
+      zoomIntent: { kind: 'fit-width' as const },
+      viewMode: 'single' as const,
+    };
+    const workspace = createDocumentWorkspace({
+      dispatchReaderAction: (action, actionOptions) => reader.dispatch(action, actionOptions),
+      snapshot: () => reader.snapshot(),
+      isDocumentOpen: () => true,
+      defaultVisualState: () => visualState,
+      createSurface: async (request) => {
+        callbacks = request.callbacks;
+        surface = createControllableSurface(request.filePath);
+        return surface;
+      },
+    });
+    const reader: ReaderActions = createReaderActions({
+      initialSession: { schemaVersion: 3, activeDocumentPath: null, documents: [] },
+      projection: workspace.projection,
+      persist: async () => undefined,
+    });
+    reader.observe(workspace.project);
+    await workspace.intakeRuntime.open({
+      document: { canonicalPath: '/docs/a.pdf', title: 'a.pdf' },
+      bytes: new Uint8Array([1]),
+      activate: true,
+    });
+    const setZoomIntent = vi.mocked(
+      surface?.rendering.setZoomIntent as never as DocumentRendering['setZoomIntent'],
+    );
+    const animated = () =>
+      setZoomIntent.mock.calls.map(
+        (call) => (call[1] as { animate?: boolean } | undefined)?.animate,
+      );
+    expect(animated().every((animate) => animate === undefined)).toBe(true);
+
+    setZoomIntent.mockClear();
+    await callbacks?.zoomIntentRequested({ kind: 'manual', scale: 3 });
+    expect(animated()).toEqual([undefined]);
+
+    setZoomIntent.mockClear();
+    await reader.dispatch({ type: 'setZoomIntent', zoomIntent: { kind: 'fit-page' } });
+    expect(animated()).toEqual([true]);
+  });
+
   it('routes native surface links through the originating Document Reader Action', async () => {
     let surfaceCallbacks: DocumentSurfaceCallbacks | undefined;
     const dispatch = vi.fn(async () => ({ status: 'committed' as const, revision: 1 }));
