@@ -1,16 +1,24 @@
 import assert from 'node:assert/strict';
 import { pageImage, viewerState } from './embedpdf-reader-chrome.mjs';
 
-/** Opens the smoke reader and counts, every animation frame from document start, the frames that show the launch screen. */
+/**
+ * Opens the smoke reader and counts, every animation frame from document start, the frames
+ * that show the launch screen, the loading screen, and the loading screen with its art loaded.
+ */
 async function launchReader(browser, origin, params) {
   const page = await browser.newPage();
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
-    const frames = { painted: 0, launchScreen: 0 };
-    window.launchScreenFrames = frames;
+    const frames = { painted: 0, launchScreen: 0, loadingScreen: 0, loadingArt: 0 };
+    window.surfaceFrames = frames;
     const record = () => {
       frames.painted += 1;
       if (document.getElementById('splash-container')?.checkVisibility()) frames.launchScreen += 1;
+      if (document.getElementById('loading-container')?.checkVisibility()) {
+        frames.loadingScreen += 1;
+        const art = document.querySelector('#loading-container img');
+        if (art?.checkVisibility() && art.complete && art.naturalWidth > 0) frames.loadingArt += 1;
+      }
       requestAnimationFrame(record);
     };
     requestAnimationFrame(record);
@@ -21,7 +29,7 @@ async function launchReader(browser, origin, params) {
   return page;
 }
 
-const launchScreenFrames = (page) => page.evaluate(() => ({ ...window.launchScreenFrames }));
+const surfaceFrames = (page) => page.evaluate(() => ({ ...window.surfaceFrames }));
 
 /** Waits for startup to take the external open requests, then for the launch screen. */
 async function waitForLaunchScreen(page) {
@@ -50,11 +58,19 @@ async function checkOpeningZoom(browser, origin, { params, open, name, zoom, des
     }));
     assert.deepEqual(openedPaths, [`/smoke/${name}`]);
     assert.equal(await page.locator('#splash-container').isVisible(), false);
+    assert.equal(await page.locator('#loading-container').isVisible(), false);
     assert.equal((await viewerState(page)).zoom, zoom ?? actualSize);
-    if (!open) {
-      const frames = await launchScreenFrames(page);
-      assert.ok(frames.painted > 0, 'No animation frames were recorded');
+    const frames = await surfaceFrames(page);
+    assert.ok(frames.painted > 0, 'No animation frames were recorded');
+    if (open) {
+      assert.equal(frames.loadingScreen, 0, 'The loading screen showed for an open after launch');
+    } else {
       assert.equal(frames.launchScreen, 0, 'The launch screen showed while opening at launch');
+      assert.ok(
+        frames.loadingScreen > 0,
+        'The loading screen never showed while opening at launch',
+      );
+      assert.ok(frames.loadingArt > 0, 'The loading screen never showed its art');
     }
   } catch (error) {
     throw new Error(description, { cause: error });
@@ -68,6 +84,7 @@ async function checkLaunchScreen(browser, origin, { params, description }) {
   try {
     await waitForLaunchScreen(page);
     assert.equal(await page.locator('#viewer-container').isVisible(), false);
+    assert.equal((await surfaceFrames(page)).loadingScreen, 0, 'The loading screen showed');
   } catch (error) {
     throw new Error(description, { cause: error });
   } finally {
@@ -81,7 +98,9 @@ export async function verifyExternalOpen(browser, origin) {
     { description: 'Plain launch with no saved Reading Session', params: {} },
   ];
   for (const scenario of launches) await checkLaunchScreen(browser, origin, scenario);
-  console.log('A launch with no Document to open shows the launch screen');
+  console.log(
+    'A launch with no Document to open shows the launch screen and never the loading screen',
+  );
 
   const cases = [
     {
@@ -136,6 +155,6 @@ export async function verifyExternalOpen(browser, origin) {
 
   for (const scenario of cases) await checkOpeningZoom(browser, origin, scenario);
   console.log(
-    'PDF opening uses Actual Size by default and preserves zoom on session restore, and a launch with a PDF never shows the launch screen',
+    'PDF opening uses Actual Size by default and preserves zoom on session restore, and a launch with a PDF shows the loading screen with its art, never the launch screen',
   );
 }

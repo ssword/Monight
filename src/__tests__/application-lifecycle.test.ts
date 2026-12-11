@@ -23,7 +23,18 @@ import {
 
 const mocks = vi.hoisted(() => {
   const events: string[] = [];
-  const windowReveals: { fitted: boolean; launchScreenVisible: boolean }[] = [];
+  const windowReveals: { fitted: boolean; surfaces: string[] }[] = [];
+  const windowFits: { surfaces: string[] }[] = [];
+  const surfaceIds = {
+    launch: 'splash-container',
+    loading: 'loading-container',
+    reader: 'viewer-container',
+  };
+  /** The surfaces the window shows: launch screen, loading screen, reader. */
+  const visibleSurfaces = () =>
+    Object.entries(surfaceIds)
+      .filter(([, id]) => document.getElementById(id)?.classList.contains('hidden') === false)
+      .map(([surface]) => surface);
   let startupPayloads: unknown[] = [];
   const listeners = new Map<string, () => void | Promise<void>>();
   let closeHandler: ((event: { preventDefault: () => void }) => void | Promise<void>) | null = null;
@@ -60,12 +71,14 @@ const mocks = vi.hoisted(() => {
   return {
     events,
     windowReveals,
+    windowFits,
+    visibleSurfaces,
     recordWindowReveal() {
-      const splash = document.getElementById('splash-container');
-      windowReveals.push({
-        fitted: events.includes('window:fit'),
-        launchScreenVisible: splash !== null && !splash.classList.contains('hidden'),
-      });
+      windowReveals.push({ fitted: events.includes('window:fit'), surfaces: visibleSurfaces() });
+    },
+    recordWindowFit() {
+      events.push('window:fit');
+      windowFits.push({ surfaces: visibleSurfaces() });
     },
     setStartupPayloads(payloads: unknown[]) {
       startupPayloads = payloads;
@@ -123,6 +136,7 @@ const mocks = vi.hoisted(() => {
     reset() {
       events.length = 0;
       windowReveals.length = 0;
+      windowFits.length = 0;
       startupPayloads = [];
       listeners.clear();
       closeHandler = null;
@@ -231,7 +245,7 @@ vi.mock('../app/dialogs', () => ({
 vi.mock('../app/dom-events', () => ({ setupEventListeners: vi.fn() }));
 vi.mock('../app/file-actions', () => ({
   ensureMinimumViewingSize: vi.fn(async () => {
-    mocks.events.push('window:fit');
+    mocks.recordWindowFit();
   }),
   openFiles: vi.fn(async () => 0),
   openPDFFile: vi.fn(async () => 0),
@@ -612,7 +626,6 @@ describe('application lifecycle composition', () => {
   it.each([
     { launch: 'Restore Previous Session off', restore: false, documents: ['/docs/report.pdf'] },
     { launch: 'no saved Documents', restore: true, documents: [] },
-    { launch: 'no saved Document that opens', restore: true, documents: ['/docs/missing.pdf'] },
   ])('shows the launch screen after startup with $launch', async ({ restore, documents }) => {
     document.body.innerHTML = readerMarkup;
     mocks.setUseRealRestoration(true);
@@ -631,10 +644,53 @@ describe('application lifecycle composition', () => {
 
     await initializeApplication(modules);
 
+    expect(mocks.visibleSurfaces()).toEqual(['launch']);
+  });
+
+  it.each([
+    {
+      launch: 'a restored Reading Session',
+      restore: true,
+      startupPayloads: [],
+    },
+    {
+      launch: 'a Finder open',
+      restore: false,
+      startupPayloads: [{ files: ['/docs/missing.pdf'], page: null, source: 'operatingSystem' }],
+    },
+  ])('ends on the launch screen at its own size when no Document opens at launch with $launch', async ({
+    restore,
+    startupPayloads,
+  }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setSavedReadingSession({
+      schemaVersion: 3,
+      activeDocumentPath: '/docs/missing.pdf',
+      documents: [
+        {
+          filePath: '/docs/missing.pdf',
+          title: 'missing.pdf',
+          readingPosition: { page: 1, location: 0 },
+        },
+      ],
+    });
+    mocks.setStartupPayloads(startupPayloads);
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
     expect({
-      splashHidden: document.getElementById('splash-container')?.classList.contains('hidden'),
-      viewerHidden: document.getElementById('viewer-container')?.classList.contains('hidden'),
-    }).toEqual({ splashHidden: false, viewerHidden: true });
+      firstReveal: mocks.windowReveals[0],
+      fitted: mocks.events.includes('window:fit'),
+      surfaces: mocks.visibleSurfaces(),
+    }).toEqual({
+      firstReveal: { fitted: false, surfaces: ['loading'] },
+      fitted: false,
+      surfaces: ['launch'],
+    });
   });
 
   it.each([
@@ -644,7 +700,7 @@ describe('application lifecycle composition', () => {
       restore: false,
       startupPayloads: [{ files: ['/docs/report.pdf'], page: null, source: 'operatingSystem' }],
     },
-  ])('fits the window for the PDF before first showing it at launch with $launch', async ({
+  ])('shows the loading screen, then fits the window before revealing the PDF, at launch with $launch', async ({
     restore,
     startupPayloads,
   }) => {
@@ -657,8 +713,15 @@ describe('application lifecycle composition', () => {
 
     await initializeApplication(modules);
 
-    expect(mocks.windowReveals[0]).toEqual({ fitted: true, launchScreenVisible: false });
-    expect(document.getElementById('viewer-container')?.classList.contains('hidden')).toBe(false);
+    expect({
+      firstReveal: mocks.windowReveals[0],
+      firstFit: mocks.windowFits[0],
+      surfaces: mocks.visibleSurfaces(),
+    }).toEqual({
+      firstReveal: { fitted: false, surfaces: ['loading'] },
+      firstFit: { surfaces: ['loading'] },
+      surfaces: ['reader'],
+    });
   });
 
   it.each([
@@ -676,7 +739,7 @@ describe('application lifecycle composition', () => {
 
     await initializeApplication(modules);
 
-    expect(mocks.windowReveals[0]).toEqual({ fitted: false, launchScreenVisible: true });
+    expect(mocks.windowReveals[0]).toEqual({ fitted: false, surfaces: ['launch'] });
     expect(mocks.events).not.toContain('window:fit');
   });
 
