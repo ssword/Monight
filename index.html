@@ -14,8 +14,8 @@
 </head>
 <body>
     <div id="app">
-        <!-- Splash screen shown when no PDF is loaded -->
-        <div id="splash-container">
+        <!-- Launch screen: hidden until startup ends with no Document to open -->
+        <div id="splash-container" class="hidden">
             <!-- Title-bar strip: drags the window and clears the macOS traffic lights -->
             <div class="splash-titlebar" data-tauri-drag-region></div>
             <div class="splash-brand">

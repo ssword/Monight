@@ -1086,7 +1086,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     document.addEventListener('focusout', syncReaderMenu);
 
     // A visible WebView is required for EmbedPDF to publish layout frames during
-    // Reading Session restoration. The splash remains interactive while it runs.
+    // Reading Session restoration. Neither surface shows until startup chooses one.
     if (!shutdown.isShutdownRequested()) {
       await currentWindow.show();
       await currentWindow.setFocus();
