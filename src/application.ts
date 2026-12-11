@@ -484,6 +484,10 @@ const chooseAfterFinalSaveFailure = async (): Promise<FinalSaveFailureChoice> =>
     ? 'retry'
     : 'discard';
 
+/** The loading screen is the painted mark alone, so macOS hides the traffic lights while it shows. */
+const setWindowControlsVisible = (visible: boolean) =>
+  invoke('set_window_controls_visible', { visible });
+
 const restoreStartupReadingSession = async (
   payloads: readonly ExternalOpenPayload[],
 ): Promise<number> => {
@@ -498,6 +502,7 @@ const restoreStartupReadingSession = async (
   // while the reader restores hidden behind it.
   if (!applicationShutdown?.isShutdownRequested()) {
     showSurface('loading');
+    await setWindowControlsVisible(false);
     const currentWindow = getCurrentWebviewWindow();
     await currentWindow.show();
     await currentWindow.setFocus();
@@ -520,6 +525,7 @@ const restoreStartupReadingSession = async (
       // reading-size window only ever shows the Document.
       await applyWindowAfterOpen();
       showSurface('reader');
+      await setWindowControlsVisible(true);
       await getCurrentWebviewWindow().setFocus();
     },
     pruneDocument: async (filePath) => {
@@ -1156,6 +1162,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
 
     // Show the correct initial surface after session/CLI restore has run.
     showSurface((readerActions?.snapshot().documents.length ?? 0) > 0 ? 'reader' : 'launch');
+    await setWindowControlsVisible(true);
 
     // Show window after initialization
     if (!shutdown.isShutdownRequested()) await currentWindow.show();
@@ -1174,6 +1181,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     }
     if (!shutdown.isShutdownRequested()) {
       try {
+        await setWindowControlsVisible(true);
         await currentWindow.show();
         await currentWindow.setFocus();
       } catch (windowError) {

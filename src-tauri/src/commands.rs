@@ -367,6 +367,41 @@ pub fn fit_main_window_for_pdf(app: AppHandle, fill_available_height: bool) -> R
     Ok(())
 }
 
+/// Shows or hides the macOS traffic lights. Other platforms keep their native title bar.
+#[command]
+pub fn set_window_controls_visible(
+    window: tauri::WebviewWindow,
+    visible: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSWindow, NSWindowButton};
+
+        // AppKit is main-thread only; a synchronous command runs there.
+        MainThreadMarker::new().ok_or("Window controls change off the main thread")?;
+        let ns_window = window.ns_window().map_err(|e| e.to_string())?;
+        // SAFETY: Tauri owns this NSWindow for the window's lifetime, and we are on the main thread.
+        let ns_window = unsafe { ns_window.cast::<NSWindow>().as_ref() }
+            .ok_or("Main window has no NSWindow")?;
+        for kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = ns_window.standardWindowButton(kind) {
+                button.setHidden(!visible);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, visible);
+        Ok(())
+    }
+}
+
 /// Drain queued external Document requests in arrival order.
 #[command]
 pub fn take_external_open_payloads(

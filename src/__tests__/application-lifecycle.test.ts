@@ -23,7 +23,7 @@ import {
 
 const mocks = vi.hoisted(() => {
   const events: string[] = [];
-  const windowReveals: { fitted: boolean; surfaces: string[] }[] = [];
+  const windowReveals: { fitted: boolean; surfaces: string[]; controls: boolean }[] = [];
   const windowFits: { surfaces: string[] }[] = [];
   const surfaceIds = {
     launch: 'splash-container',
@@ -36,6 +36,8 @@ const mocks = vi.hoisted(() => {
       .filter(([, id]) => document.getElementById(id)?.classList.contains('hidden') === false)
       .map(([surface]) => surface);
   let startupPayloads: unknown[] = [];
+  /** Whether the macOS traffic lights show. */
+  let windowControlsVisible = true;
   const listeners = new Map<string, () => void | Promise<void>>();
   let closeHandler: ((event: { preventDefault: () => void }) => void | Promise<void>) | null = null;
   let auxiliaryCloseHandler:
@@ -74,8 +76,16 @@ const mocks = vi.hoisted(() => {
     windowFits,
     visibleSurfaces,
     recordWindowReveal() {
-      windowReveals.push({ fitted: events.includes('window:fit'), surfaces: visibleSurfaces() });
+      windowReveals.push({
+        fitted: events.includes('window:fit'),
+        surfaces: visibleSurfaces(),
+        controls: windowControlsVisible,
+      });
     },
+    setWindowControlsVisible(visible: boolean) {
+      windowControlsVisible = visible;
+    },
+    windowControlsVisible: () => windowControlsVisible,
     recordWindowFit() {
       events.push('window:fit');
       windowFits.push({ surfaces: visibleSurfaces() });
@@ -138,6 +148,7 @@ const mocks = vi.hoisted(() => {
       windowReveals.length = 0;
       windowFits.length = 0;
       startupPayloads = [];
+      windowControlsVisible = true;
       listeners.clear();
       closeHandler = null;
       auxiliaryCloseHandler = null;
@@ -169,8 +180,9 @@ vi.mock('@tauri-apps/api/app', () => ({
   getTauriVersion: vi.fn(async () => '2.11.0'),
 }));
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async (command: string) => {
+  invoke: vi.fn(async (command: string, args?: { visible?: boolean }) => {
     mocks.events.push(`invoke:${command}`);
+    if (command === 'set_window_controls_visible') mocks.setWindowControlsVisible(!!args?.visible);
     if (command === 'take_application_quit_request') return mocks.takePendingQuit();
     if (command === 'take_external_open_payloads') return mocks.takeStartupPayloads();
     return undefined;
@@ -686,10 +698,12 @@ describe('application lifecycle composition', () => {
       firstReveal: mocks.windowReveals[0],
       fitted: mocks.events.includes('window:fit'),
       surfaces: mocks.visibleSurfaces(),
+      controls: mocks.windowControlsVisible(),
     }).toEqual({
-      firstReveal: { fitted: false, surfaces: ['loading'] },
+      firstReveal: { fitted: false, surfaces: ['loading'], controls: false },
       fitted: false,
       surfaces: ['launch'],
+      controls: true,
     });
   });
 
@@ -717,10 +731,12 @@ describe('application lifecycle composition', () => {
       firstReveal: mocks.windowReveals[0],
       firstFit: mocks.windowFits[0],
       surfaces: mocks.visibleSurfaces(),
+      controls: mocks.windowControlsVisible(),
     }).toEqual({
-      firstReveal: { fitted: false, surfaces: ['loading'] },
+      firstReveal: { fitted: false, surfaces: ['loading'], controls: false },
       firstFit: { surfaces: ['loading'] },
       surfaces: ['reader'],
+      controls: true,
     });
   });
 
@@ -739,7 +755,7 @@ describe('application lifecycle composition', () => {
 
     await initializeApplication(modules);
 
-    expect(mocks.windowReveals[0]).toEqual({ fitted: false, surfaces: ['launch'] });
+    expect(mocks.windowReveals[0]).toEqual({ fitted: false, surfaces: ['launch'], controls: true });
     expect(mocks.events).not.toContain('window:fit');
   });
 
