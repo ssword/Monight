@@ -61,6 +61,7 @@ import {
   applyWindowChrome,
   renderRecentFiles,
   showSurface,
+  surfaceShown,
   updateKeyboardHints,
   updateTabBarVisibility,
   updateUI,
@@ -493,9 +494,10 @@ const restoreStartupReadingSession = async (
   if (session.documents.length === 0 && payloads.length === 0) return 0;
 
   // A visible WebView is required for EmbedPDF to publish layout frames during
-  // restoration, so the window shows now, already at reading size.
+  // restoration, so the window shows the loading screen at its created size
+  // while the reader restores hidden behind it.
   if (!applicationShutdown?.isShutdownRequested()) {
-    await applyWindowAfterOpen();
+    showSurface('loading');
     const currentWindow = getCurrentWebviewWindow();
     await currentWindow.show();
     await currentWindow.setFocus();
@@ -510,15 +512,15 @@ const restoreStartupReadingSession = async (
     })),
     onForegroundReady: async () => {
       if (applicationShutdown?.isShutdownRequested()) return;
-      showSurface('reader');
       const documentCount = readerActions?.snapshot().documents.length ?? 0;
       const hasDocument = documentCount > 0;
       showTabBar(documentCount);
       await updatePrintMenuState(hasDocument);
+      // The window grows while the loading screen still covers it, so the
+      // reading-size window only ever shows the Document.
       await applyWindowAfterOpen();
-      const currentWindow = getCurrentWebviewWindow();
-      await currentWindow.show();
-      await currentWindow.setFocus();
+      showSurface('reader');
+      await getCurrentWebviewWindow().setFocus();
     },
     pruneDocument: async (filePath) => {
       const outcome = await readerActions?.dispatch({ type: 'removeDocument', filePath });
@@ -817,7 +819,8 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       reportError: (message) => showToast(message, 'error'),
       documentOpened: rememberRecentDocument,
       activeDocumentChanged: async () => {
-        showSurface('reader');
+        // The loading screen holds the window until startup has fitted it for the Document.
+        if (!surfaceShown('loading')) showSurface('reader');
       },
       renderingStateChanged: () => {
         if (!readerActions || !documentWorkspace) return;

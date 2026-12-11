@@ -6,10 +6,11 @@ import { tabBarShown } from './tab-bar';
 
 const SURFACE_ELEMENT_IDS = {
   launch: 'splash-container',
+  loading: 'loading-container',
   reader: 'viewer-container',
 } as const;
 
-/** The window's surfaces: the launch screen and the reader. */
+/** The window's surfaces: the launch screen, the loading screen of a launch with a PDF, and the reader. */
 type Surface = keyof typeof SURFACE_ELEMENT_IDS;
 
 /** Shows exactly one surface and hides the others. */
@@ -17,6 +18,13 @@ export function showSurface(surface: Surface): void {
   for (const [name, id] of Object.entries(SURFACE_ELEMENT_IDS)) {
     document.getElementById(id)?.classList.toggle('hidden', name !== surface);
   }
+}
+
+/** Whether the window shows this surface. */
+export function surfaceShown(surface: Surface): boolean {
+  return (
+    document.getElementById(SURFACE_ELEMENT_IDS[surface])?.classList.contains('hidden') === false
+  );
 }
 
 export function renderRecentFiles(recentFiles: readonly RecentDocument[]): void {
