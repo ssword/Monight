@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDocumentWorkspace as createRealDocumentWorkspace,
@@ -473,6 +474,51 @@ function createLifecycleSurface(filePath: string): {
   };
 }
 
+// index.html's body, so each launch starts from the launch screen and reader markup that ship.
+const readerMarkup = (() => {
+  const body = document.createElement('body');
+  body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(readFileSync('index.html', 'utf8'))?.[1] ?? '';
+  for (const script of body.querySelectorAll('script')) script.remove();
+  return body.innerHTML;
+})();
+
+/** Real restoration and intake over one openable PDF, /docs/report.pdf; every other path is missing. */
+function createReportModules(): {
+  modules: ApplicationModules;
+  destroyRuntime: ReturnType<typeof vi.fn>;
+} {
+  const { surface, destroyRuntime } = createLifecycleSurface('/docs/report.pdf');
+  const modules = createModules({
+    realRestoration: {
+      source: {
+        describe: async (filePath) => {
+          if (filePath !== '/docs/report.pdf') throw new Error(`No such PDF: ${filePath}`);
+          return { canonicalPath: filePath, title: 'report.pdf' };
+        },
+        read: async () => new Uint8Array([1]),
+      },
+      createSurface: async () => surface,
+    },
+  });
+  return { modules, destroyRuntime };
+}
+
+/** Records every class the launch screen takes; the returned check says whether it was ever shown. */
+function watchLaunchScreen(): () => boolean {
+  const splash = document.getElementById('splash-container');
+  if (!splash) throw new Error('Missing launch screen');
+  const classNames = [splash.className];
+  const observer = new MutationObserver((records) => {
+    for (const record of records) classNames.push(record.oldValue ?? '');
+  });
+  observer.observe(splash, { attributeFilter: ['class'], attributeOldValue: true });
+  return () => {
+    for (const record of observer.takeRecords()) classNames.push(record.oldValue ?? '');
+    classNames.push(splash.className);
+    return classNames.some((className) => !className.split(/\s+/).includes('hidden'));
+  };
+}
+
 describe('application lifecycle composition', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -482,27 +528,10 @@ describe('application lifecycle composition', () => {
   });
 
   it('returns to the launch screen when the native Close Tab command closes the last Document', async () => {
-    document.body.innerHTML = `
-      <div id="splash-container"><span id="version-info"></span></div>
-      <div id="viewer-container" class="hidden">
-        <div id="toolbar" role="toolbar" aria-label="Reader">
-          <span id="file-name">No file loaded</span>
-          <span id="page-status"></span>
-        </div>
-      </div>
-    `;
+    document.body.innerHTML = readerMarkup;
     mocks.setUseRealRestoration(true);
     mocks.setSavedReadingSession({ schemaVersion: 3, activeDocumentPath: null, documents: [] });
-    const { surface, destroyRuntime } = createLifecycleSurface('/docs/report.pdf');
-    const modules = createModules({
-      realRestoration: {
-        source: {
-          describe: async (filePath) => ({ canonicalPath: filePath, title: 'report.pdf' }),
-          read: async () => new Uint8Array([1]),
-        },
-        createSurface: async () => surface,
-      },
-    });
+    const { modules, destroyRuntime } = createReportModules();
     const { openPDFFile } = await import('../app/file-actions');
     vi.mocked(openPDFFile).mockImplementationOnce(
       async (intake) => (await intake?.open(['/docs/report.pdf']))?.opened ?? 0,
@@ -540,6 +569,49 @@ describe('application lifecycle composition', () => {
       fileName: 'No file loaded',
       pageStatus: '',
     });
+  });
+
+  it('opens a restored Reading Session without ever showing the launch screen', async () => {
+    document.body.innerHTML = readerMarkup;
+    const launchScreenShown = watchLaunchScreen();
+    mocks.setUseRealRestoration(true);
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect({
+      launchScreenShown: launchScreenShown(),
+      viewerHidden: document.getElementById('viewer-container')?.classList.contains('hidden'),
+    }).toEqual({ launchScreenShown: false, viewerHidden: false });
+  });
+
+  it.each([
+    { launch: 'Restore Previous Session off', restore: false, documents: ['/docs/report.pdf'] },
+    { launch: 'no saved Documents', restore: true, documents: [] },
+    { launch: 'no saved Document that opens', restore: true, documents: ['/docs/missing.pdf'] },
+  ])('shows the launch screen after startup with $launch', async ({ restore, documents }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setSavedReadingSession({
+      schemaVersion: 3,
+      activeDocumentPath: documents[0] ?? null,
+      documents: documents.map((filePath) => ({
+        filePath,
+        title: filePath.split('/').pop() ?? filePath,
+        readingPosition: { page: 1, location: 0 },
+      })),
+    });
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect({
+      splashHidden: document.getElementById('splash-container')?.classList.contains('hidden'),
+      viewerHidden: document.getElementById('viewer-container')?.classList.contains('hidden'),
+    }).toEqual({ splashHidden: false, viewerHidden: true });
   });
 
   it('propagates persisted annotation attribution through the application workspace', async () => {

@@ -222,6 +222,17 @@ async function mountReader(): Promise<void> {
     'text/html',
   );
   for (const script of markup.querySelectorAll('script')) script.remove();
+  // Its stylesheets load before its markup shows, as index.html's head loads them before first paint.
+  await Promise.all(
+    [...markup.head.querySelectorAll('link[rel="stylesheet"]')].map((link) => {
+      const loaded = new Promise((resolve, reject) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', reject, { once: true });
+      });
+      document.head.append(document.adoptNode(link));
+      return loaded;
+    }),
+  );
   document.title = markup.title;
   document.body.replaceWith(document.adoptNode(markup.body));
   const toasts = document.getElementById('toast-region');
