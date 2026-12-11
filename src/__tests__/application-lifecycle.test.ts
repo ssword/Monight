@@ -23,6 +23,8 @@ import {
 
 const mocks = vi.hoisted(() => {
   const events: string[] = [];
+  const windowReveals: { fitted: boolean; launchScreenVisible: boolean }[] = [];
+  let startupPayloads: unknown[] = [];
   const listeners = new Map<string, () => void | Promise<void>>();
   let closeHandler: ((event: { preventDefault: () => void }) => void | Promise<void>) | null = null;
   let auxiliaryCloseHandler:
@@ -57,6 +59,22 @@ const mocks = vi.hoisted(() => {
 
   return {
     events,
+    windowReveals,
+    recordWindowReveal() {
+      const splash = document.getElementById('splash-container');
+      windowReveals.push({
+        fitted: events.includes('window:fit'),
+        launchScreenVisible: splash !== null && !splash.classList.contains('hidden'),
+      });
+    },
+    setStartupPayloads(payloads: unknown[]) {
+      startupPayloads = payloads;
+    },
+    takeStartupPayloads() {
+      const taken = startupPayloads;
+      startupPayloads = [];
+      return taken;
+    },
     listeners,
     setPendingQuit(value: boolean) {
       pendingQuit = value;
@@ -104,6 +122,8 @@ const mocks = vi.hoisted(() => {
     finishRestoration: () => finishRestoration?.(),
     reset() {
       events.length = 0;
+      windowReveals.length = 0;
+      startupPayloads = [];
       listeners.clear();
       closeHandler = null;
       auxiliaryCloseHandler = null;
@@ -138,7 +158,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (command: string) => {
     mocks.events.push(`invoke:${command}`);
     if (command === 'take_application_quit_request') return mocks.takePendingQuit();
-    if (command === 'take_external_open_payloads') return [];
+    if (command === 'take_external_open_payloads') return mocks.takeStartupPayloads();
     return undefined;
   }),
 }));
@@ -164,6 +184,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => {
     }),
     show: vi.fn(async () => {
       mocks.events.push('window:show');
+      mocks.recordWindowReveal();
     }),
     setFocus: vi.fn(async () => {
       mocks.events.push('window:focus');
@@ -209,7 +230,9 @@ vi.mock('../app/dialogs', () => ({
 }));
 vi.mock('../app/dom-events', () => ({ setupEventListeners: vi.fn() }));
 vi.mock('../app/file-actions', () => ({
-  ensureMinimumViewingSize: vi.fn(async () => undefined),
+  ensureMinimumViewingSize: vi.fn(async () => {
+    mocks.events.push('window:fit');
+  }),
   openFiles: vi.fn(async () => 0),
   openPDFFile: vi.fn(async () => 0),
   openSettings: vi.fn(async () => undefined),
@@ -612,6 +635,49 @@ describe('application lifecycle composition', () => {
       splashHidden: document.getElementById('splash-container')?.classList.contains('hidden'),
       viewerHidden: document.getElementById('viewer-container')?.classList.contains('hidden'),
     }).toEqual({ splashHidden: false, viewerHidden: true });
+  });
+
+  it.each([
+    { launch: 'a restored Reading Session', restore: true, startupPayloads: [] },
+    {
+      launch: 'a Finder open',
+      restore: false,
+      startupPayloads: [{ files: ['/docs/report.pdf'], page: null, source: 'operatingSystem' }],
+    },
+  ])('fits the window for the PDF before first showing it at launch with $launch', async ({
+    restore,
+    startupPayloads,
+  }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setStartupPayloads(startupPayloads);
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect(mocks.windowReveals[0]).toEqual({ fitted: true, launchScreenVisible: false });
+    expect(document.getElementById('viewer-container')?.classList.contains('hidden')).toBe(false);
+  });
+
+  it.each([
+    { launch: 'Restore Previous Session off', restore: false },
+    { launch: 'no saved Documents', restore: true },
+  ])('first shows the window with the launch screen at its own size after startup with $launch', async ({
+    restore,
+  }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setSavedReadingSession({ schemaVersion: 3, activeDocumentPath: null, documents: [] });
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect(mocks.windowReveals[0]).toEqual({ fitted: false, launchScreenVisible: true });
+    expect(mocks.events).not.toContain('window:fit');
   });
 
   it('propagates persisted annotation attribution through the application workspace', async () => {
