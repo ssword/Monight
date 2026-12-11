@@ -493,6 +493,15 @@ const restoreStartupReadingSession = async (
     : EMPTY_READING_SESSION;
   if (session.documents.length === 0 && payloads.length === 0) return 0;
 
+  // A visible WebView is required for EmbedPDF to publish layout frames during
+  // restoration, so the window shows now, already at reading size.
+  if (!applicationShutdown?.isShutdownRequested()) {
+    await applyWindowAfterOpen();
+    const currentWindow = getCurrentWebviewWindow();
+    await currentWindow.show();
+    await currentWindow.setFocus();
+  }
+
   const result = await restoreReadingSessionAtStartup({
     intake: startupDocumentIntake,
     session,
@@ -1084,13 +1093,6 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     // Edit ▸ Undo and Redo also apply to a focused text field's own typing.
     document.addEventListener('focusin', syncReaderMenu);
     document.addEventListener('focusout', syncReaderMenu);
-
-    // A visible WebView is required for EmbedPDF to publish layout frames during
-    // Reading Session restoration. Neither surface shows until startup chooses one.
-    if (!shutdown.isShutdownRequested()) {
-      await currentWindow.show();
-      await currentWindow.setFocus();
-    }
 
     // Listen before restoration so an explicit startup Document wins foreground precedence.
     await setupTauriListeners({
