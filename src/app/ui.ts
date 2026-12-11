@@ -4,20 +4,19 @@ import type { RecentDocument } from '../reader/recent-documents';
 import { hydrateChromeIcons } from './chrome-icons';
 import { tabBarShown } from './tab-bar';
 
-// Show splash screen
-export function showSplash(): void {
-  const splash = document.getElementById('splash-container');
-  const viewer = document.getElementById('viewer-container');
-  if (splash) splash.classList.remove('hidden');
-  if (viewer) viewer.classList.add('hidden');
-}
+const SURFACE_ELEMENT_IDS = {
+  launch: 'splash-container',
+  reader: 'viewer-container',
+} as const;
 
-// Show PDF viewer
-export function showViewer(): void {
-  const splash = document.getElementById('splash-container');
-  const viewer = document.getElementById('viewer-container');
-  if (splash) splash.classList.add('hidden');
-  if (viewer) viewer.classList.remove('hidden');
+/** The window's surfaces: the launch screen and the reader. */
+type Surface = keyof typeof SURFACE_ELEMENT_IDS;
+
+/** Shows exactly one surface and hides the others. */
+export function showSurface(surface: Surface): void {
+  for (const [name, id] of Object.entries(SURFACE_ELEMENT_IDS)) {
+    document.getElementById(id)?.classList.toggle('hidden', name !== surface);
+  }
 }
 
 export function renderRecentFiles(recentFiles: readonly RecentDocument[]): void {

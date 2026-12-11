@@ -60,8 +60,7 @@ import {
   applyToolbarVisibility,
   applyWindowChrome,
   renderRecentFiles,
-  showSplash,
-  showViewer,
+  showSurface,
   updateKeyboardHints,
   updateTabBarVisibility,
   updateUI,
@@ -434,7 +433,7 @@ const openRecentFile = async (filePath: string): Promise<void> => {
     await openFiles([filePath], {
       intake: documentIntake,
     });
-    showViewer();
+    showSurface('reader');
     await refreshAfterOpen();
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
@@ -511,7 +510,7 @@ const restoreStartupReadingSession = async (
     })),
     onForegroundReady: async () => {
       if (applicationShutdown?.isShutdownRequested()) return;
-      showViewer();
+      showSurface('reader');
       const documentCount = readerActions?.snapshot().documents.length ?? 0;
       const hasDocument = documentCount > 0;
       showTabBar(documentCount);
@@ -664,7 +663,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     prepareShutdown: async () => {
       await documentIntake?.quiesce();
       if (readerActions?.hasUnsavedPdfWork()) {
-        showViewer();
+        showSurface('reader');
         await currentWindow.show();
         await currentWindow.setFocus();
       }
@@ -818,7 +817,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       reportError: (message) => showToast(message, 'error'),
       documentOpened: rememberRecentDocument,
       activeDocumentChanged: async () => {
-        showViewer();
+        showSurface('reader');
       },
       renderingStateChanged: () => {
         if (!readerActions || !documentWorkspace) return;
@@ -850,7 +849,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         await openFiles([filePath], {
           intake: documentIntake,
         });
-        showViewer();
+        showSurface('reader');
         await refreshAfterOpen();
       },
       persist: async (snapshot) => {
@@ -887,7 +886,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       const hasDocument = snapshot.documents.length > 0;
       if (!hasDocument) {
         magnifier?.hide();
-        showSplash();
+        showSurface('launch');
       }
       updateUI(snapshot, documentWorkspace?.activeRenderingState() ?? null);
       refreshReaderControls();
@@ -1153,11 +1152,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     }
 
     // Show the correct initial surface after session/CLI restore has run.
-    if ((readerActions?.snapshot().documents.length ?? 0) > 0) {
-      showViewer();
-    } else {
-      showSplash();
-    }
+    showSurface((readerActions?.snapshot().documents.length ?? 0) > 0 ? 'reader' : 'launch');
 
     // Show window after initialization
     if (!shutdown.isShutdownRequested()) await currentWindow.show();
@@ -1168,7 +1163,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     shutdown.markReady();
     console.error('Initialization error:', error);
     const message = error instanceof Error ? error.message : String(error);
-    showSplash();
+    showSurface('launch');
     const status = document.getElementById('version-info');
     if (status) {
       status.setAttribute('role', 'alert');
