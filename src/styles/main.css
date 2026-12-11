@@ -130,6 +130,24 @@ body.pdf-loaded {
   height: var(--toolbar-height);
 }
 
+/* Loading screen: the brand night in light and dark mode alike, so the painted mark keeps its backdrop. */
+#loading-container {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background-color: var(--brand-night);
+}
+
+.loading-art {
+  width: 220px;
+  height: 220px;
+  pointer-events: none;
+  user-select: none;
+}
+
 .splash-brand {
   display: flex;
   flex-direction: column;

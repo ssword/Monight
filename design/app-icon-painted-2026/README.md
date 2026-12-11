@@ -46,3 +46,10 @@ using this prompt:
 ## Generation prompt
 
 Use case: logo-brand. Asset type: production app icon for Monight, square 1024 x 1024. Input image: edit target and authoritative brand artwork. Adapt this supplied image into an app icon: preserve the recognizable painted metallic pale blue/silver M, warm ivory crescent moon embedded on its right diagonal, impasto brushwork, subtle pink and gold accents, and very dark midnight navy backdrop. Remove all text below the M, including Monight and READ BY MOONLIGHT. Enlarge and optically center the M alone so it occupies approximately 74% of the canvas width and 60% of its height. Use a full bleed square opaque midnight navy background with subtle central glow, no rounded outer corners or transparent padding (platform packaging will handle the mask). Keep the exact character and silhouette of the supplied M and crescent, refine edge clarity for small sizes. No new symbols, no words, no border, no mockup, no extra objects. Deliver only the square icon artwork.
+
+## Loading screen art
+
+`src/assets/painted-m-moon-440.png` is the transparent foreground downscaled for
+the loading screen, which shows it at 220 CSS px. Regenerate it with
+`npx tauri icon design/app-icon-painted-2026/Monight.icon/Assets/painted-m-moon.png --png 440 --output <dir>`
+and copy `<dir>/440x440.png` over it.

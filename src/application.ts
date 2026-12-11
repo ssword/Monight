@@ -60,8 +60,8 @@ import {
   applyToolbarVisibility,
   applyWindowChrome,
   renderRecentFiles,
-  showSplash,
-  showViewer,
+  showSurface,
+  surfaceShown,
   updateKeyboardHints,
   updateTabBarVisibility,
   updateUI,
@@ -434,7 +434,7 @@ const openRecentFile = async (filePath: string): Promise<void> => {
     await openFiles([filePath], {
       intake: documentIntake,
     });
-    showViewer();
+    showSurface('reader');
     await refreshAfterOpen();
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
@@ -484,6 +484,10 @@ const chooseAfterFinalSaveFailure = async (): Promise<FinalSaveFailureChoice> =>
     ? 'retry'
     : 'discard';
 
+/** The loading screen is the painted mark alone, so macOS hides the traffic lights while it shows. */
+const setWindowControlsVisible = (visible: boolean) =>
+  invoke('set_window_controls_visible', { visible });
+
 const restoreStartupReadingSession = async (
   payloads: readonly ExternalOpenPayload[],
 ): Promise<number> => {
@@ -492,6 +496,17 @@ const restoreStartupReadingSession = async (
     ? (restoredReadingSession ?? EMPTY_READING_SESSION)
     : EMPTY_READING_SESSION;
   if (session.documents.length === 0 && payloads.length === 0) return 0;
+
+  // A visible WebView is required for EmbedPDF to publish layout frames during
+  // restoration, so the window shows the loading screen at its created size
+  // while the reader restores hidden behind it.
+  if (!applicationShutdown?.isShutdownRequested()) {
+    showSurface('loading');
+    await setWindowControlsVisible(false);
+    const currentWindow = getCurrentWebviewWindow();
+    await currentWindow.show();
+    await currentWindow.setFocus();
+  }
 
   const result = await restoreReadingSessionAtStartup({
     intake: startupDocumentIntake,
@@ -502,15 +517,16 @@ const restoreStartupReadingSession = async (
     })),
     onForegroundReady: async () => {
       if (applicationShutdown?.isShutdownRequested()) return;
-      showViewer();
       const documentCount = readerActions?.snapshot().documents.length ?? 0;
       const hasDocument = documentCount > 0;
       showTabBar(documentCount);
       await updatePrintMenuState(hasDocument);
+      // The window grows while the loading screen still covers it, so the
+      // reading-size window only ever shows the Document.
       await applyWindowAfterOpen();
-      const currentWindow = getCurrentWebviewWindow();
-      await currentWindow.show();
-      await currentWindow.setFocus();
+      showSurface('reader');
+      await setWindowControlsVisible(true);
+      await getCurrentWebviewWindow().setFocus();
     },
     pruneDocument: async (filePath) => {
       const outcome = await readerActions?.dispatch({ type: 'removeDocument', filePath });
@@ -655,7 +671,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     prepareShutdown: async () => {
       await documentIntake?.quiesce();
       if (readerActions?.hasUnsavedPdfWork()) {
-        showViewer();
+        showSurface('reader');
         await currentWindow.show();
         await currentWindow.setFocus();
       }
@@ -809,7 +825,8 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       reportError: (message) => showToast(message, 'error'),
       documentOpened: rememberRecentDocument,
       activeDocumentChanged: async () => {
-        showViewer();
+        // The loading screen holds the window until startup has fitted it for the Document.
+        if (!surfaceShown('loading')) showSurface('reader');
       },
       renderingStateChanged: () => {
         if (!readerActions || !documentWorkspace) return;
@@ -841,7 +858,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         await openFiles([filePath], {
           intake: documentIntake,
         });
-        showViewer();
+        showSurface('reader');
         await refreshAfterOpen();
       },
       persist: async (snapshot) => {
@@ -878,7 +895,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       const hasDocument = snapshot.documents.length > 0;
       if (!hasDocument) {
         magnifier?.hide();
-        showSplash();
+        showSurface('launch');
       }
       updateUI(snapshot, documentWorkspace?.activeRenderingState() ?? null);
       refreshReaderControls();
@@ -1085,13 +1102,6 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     document.addEventListener('focusin', syncReaderMenu);
     document.addEventListener('focusout', syncReaderMenu);
 
-    // A visible WebView is required for EmbedPDF to publish layout frames during
-    // Reading Session restoration. The splash remains interactive while it runs.
-    if (!shutdown.isShutdownRequested()) {
-      await currentWindow.show();
-      await currentWindow.setFocus();
-    }
-
     // Listen before restoration so an explicit startup Document wins foreground precedence.
     await setupTauriListeners({
       intake: documentIntake,
@@ -1151,11 +1161,8 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     }
 
     // Show the correct initial surface after session/CLI restore has run.
-    if ((readerActions?.snapshot().documents.length ?? 0) > 0) {
-      showViewer();
-    } else {
-      showSplash();
-    }
+    showSurface((readerActions?.snapshot().documents.length ?? 0) > 0 ? 'reader' : 'launch');
+    await setWindowControlsVisible(true);
 
     // Show window after initialization
     if (!shutdown.isShutdownRequested()) await currentWindow.show();
@@ -1166,7 +1173,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     shutdown.markReady();
     console.error('Initialization error:', error);
     const message = error instanceof Error ? error.message : String(error);
-    showSplash();
+    showSurface('launch');
     const status = document.getElementById('version-info');
     if (status) {
       status.setAttribute('role', 'alert');
@@ -1174,6 +1181,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     }
     if (!shutdown.isShutdownRequested()) {
       try {
+        await setWindowControlsVisible(true);
         await currentWindow.show();
         await currentWindow.setFocus();
       } catch (windowError) {

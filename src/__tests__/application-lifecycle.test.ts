@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDocumentWorkspace as createRealDocumentWorkspace,
@@ -22,6 +23,21 @@ import {
 
 const mocks = vi.hoisted(() => {
   const events: string[] = [];
+  const windowReveals: { fitted: boolean; surfaces: string[]; controls: boolean }[] = [];
+  const windowFits: { surfaces: string[] }[] = [];
+  const surfaceIds = {
+    launch: 'splash-container',
+    loading: 'loading-container',
+    reader: 'viewer-container',
+  };
+  /** The surfaces the window shows: launch screen, loading screen, reader. */
+  const visibleSurfaces = () =>
+    Object.entries(surfaceIds)
+      .filter(([, id]) => document.getElementById(id)?.classList.contains('hidden') === false)
+      .map(([surface]) => surface);
+  let startupPayloads: unknown[] = [];
+  /** Whether the macOS traffic lights show. */
+  let windowControlsVisible = true;
   const listeners = new Map<string, () => void | Promise<void>>();
   let closeHandler: ((event: { preventDefault: () => void }) => void | Promise<void>) | null = null;
   let auxiliaryCloseHandler:
@@ -56,6 +72,32 @@ const mocks = vi.hoisted(() => {
 
   return {
     events,
+    windowReveals,
+    windowFits,
+    visibleSurfaces,
+    recordWindowReveal() {
+      windowReveals.push({
+        fitted: events.includes('window:fit'),
+        surfaces: visibleSurfaces(),
+        controls: windowControlsVisible,
+      });
+    },
+    setWindowControlsVisible(visible: boolean) {
+      windowControlsVisible = visible;
+    },
+    windowControlsVisible: () => windowControlsVisible,
+    recordWindowFit() {
+      events.push('window:fit');
+      windowFits.push({ surfaces: visibleSurfaces() });
+    },
+    setStartupPayloads(payloads: unknown[]) {
+      startupPayloads = payloads;
+    },
+    takeStartupPayloads() {
+      const taken = startupPayloads;
+      startupPayloads = [];
+      return taken;
+    },
     listeners,
     setPendingQuit(value: boolean) {
       pendingQuit = value;
@@ -103,6 +145,10 @@ const mocks = vi.hoisted(() => {
     finishRestoration: () => finishRestoration?.(),
     reset() {
       events.length = 0;
+      windowReveals.length = 0;
+      windowFits.length = 0;
+      startupPayloads = [];
+      windowControlsVisible = true;
       listeners.clear();
       closeHandler = null;
       auxiliaryCloseHandler = null;
@@ -134,10 +180,11 @@ vi.mock('@tauri-apps/api/app', () => ({
   getTauriVersion: vi.fn(async () => '2.11.0'),
 }));
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async (command: string) => {
+  invoke: vi.fn(async (command: string, args?: { visible?: boolean }) => {
     mocks.events.push(`invoke:${command}`);
+    if (command === 'set_window_controls_visible') mocks.setWindowControlsVisible(!!args?.visible);
     if (command === 'take_application_quit_request') return mocks.takePendingQuit();
-    if (command === 'take_external_open_payloads') return [];
+    if (command === 'take_external_open_payloads') return mocks.takeStartupPayloads();
     return undefined;
   }),
 }));
@@ -163,6 +210,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => {
     }),
     show: vi.fn(async () => {
       mocks.events.push('window:show');
+      mocks.recordWindowReveal();
     }),
     setFocus: vi.fn(async () => {
       mocks.events.push('window:focus');
@@ -208,7 +256,9 @@ vi.mock('../app/dialogs', () => ({
 }));
 vi.mock('../app/dom-events', () => ({ setupEventListeners: vi.fn() }));
 vi.mock('../app/file-actions', () => ({
-  ensureMinimumViewingSize: vi.fn(async () => undefined),
+  ensureMinimumViewingSize: vi.fn(async () => {
+    mocks.recordWindowFit();
+  }),
   openFiles: vi.fn(async () => 0),
   openPDFFile: vi.fn(async () => 0),
   openSettings: vi.fn(async () => undefined),
@@ -473,6 +523,51 @@ function createLifecycleSurface(filePath: string): {
   };
 }
 
+// index.html's body, so each launch starts from the launch screen and reader markup that ship.
+const readerMarkup = (() => {
+  const body = document.createElement('body');
+  body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(readFileSync('index.html', 'utf8'))?.[1] ?? '';
+  for (const script of body.querySelectorAll('script')) script.remove();
+  return body.innerHTML;
+})();
+
+/** Real restoration and intake over one openable PDF, /docs/report.pdf; every other path is missing. */
+function createReportModules(): {
+  modules: ApplicationModules;
+  destroyRuntime: ReturnType<typeof vi.fn>;
+} {
+  const { surface, destroyRuntime } = createLifecycleSurface('/docs/report.pdf');
+  const modules = createModules({
+    realRestoration: {
+      source: {
+        describe: async (filePath) => {
+          if (filePath !== '/docs/report.pdf') throw new Error(`No such PDF: ${filePath}`);
+          return { canonicalPath: filePath, title: 'report.pdf' };
+        },
+        read: async () => new Uint8Array([1]),
+      },
+      createSurface: async () => surface,
+    },
+  });
+  return { modules, destroyRuntime };
+}
+
+/** Records every class the launch screen takes; the returned check says whether it was ever shown. */
+function watchLaunchScreen(): () => boolean {
+  const splash = document.getElementById('splash-container');
+  if (!splash) throw new Error('Missing launch screen');
+  const classNames = [splash.className];
+  const observer = new MutationObserver((records) => {
+    for (const record of records) classNames.push(record.oldValue ?? '');
+  });
+  observer.observe(splash, { attributeFilter: ['class'], attributeOldValue: true });
+  return () => {
+    for (const record of observer.takeRecords()) classNames.push(record.oldValue ?? '');
+    classNames.push(splash.className);
+    return classNames.some((className) => !className.split(/\s+/).includes('hidden'));
+  };
+}
+
 describe('application lifecycle composition', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -482,27 +577,10 @@ describe('application lifecycle composition', () => {
   });
 
   it('returns to the launch screen when the native Close Tab command closes the last Document', async () => {
-    document.body.innerHTML = `
-      <div id="splash-container"><span id="version-info"></span></div>
-      <div id="viewer-container" class="hidden">
-        <div id="toolbar" role="toolbar" aria-label="Reader">
-          <span id="file-name">No file loaded</span>
-          <span id="page-status"></span>
-        </div>
-      </div>
-    `;
+    document.body.innerHTML = readerMarkup;
     mocks.setUseRealRestoration(true);
     mocks.setSavedReadingSession({ schemaVersion: 3, activeDocumentPath: null, documents: [] });
-    const { surface, destroyRuntime } = createLifecycleSurface('/docs/report.pdf');
-    const modules = createModules({
-      realRestoration: {
-        source: {
-          describe: async (filePath) => ({ canonicalPath: filePath, title: 'report.pdf' }),
-          read: async () => new Uint8Array([1]),
-        },
-        createSurface: async () => surface,
-      },
-    });
+    const { modules, destroyRuntime } = createReportModules();
     const { openPDFFile } = await import('../app/file-actions');
     vi.mocked(openPDFFile).mockImplementationOnce(
       async (intake) => (await intake?.open(['/docs/report.pdf']))?.opened ?? 0,
@@ -540,6 +618,145 @@ describe('application lifecycle composition', () => {
       fileName: 'No file loaded',
       pageStatus: '',
     });
+  });
+
+  it('opens a restored Reading Session without ever showing the launch screen', async () => {
+    document.body.innerHTML = readerMarkup;
+    const launchScreenShown = watchLaunchScreen();
+    mocks.setUseRealRestoration(true);
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect({
+      launchScreenShown: launchScreenShown(),
+      viewerHidden: document.getElementById('viewer-container')?.classList.contains('hidden'),
+    }).toEqual({ launchScreenShown: false, viewerHidden: false });
+  });
+
+  it.each([
+    { launch: 'Restore Previous Session off', restore: false, documents: ['/docs/report.pdf'] },
+    { launch: 'no saved Documents', restore: true, documents: [] },
+  ])('shows the launch screen after startup with $launch', async ({ restore, documents }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setSavedReadingSession({
+      schemaVersion: 3,
+      activeDocumentPath: documents[0] ?? null,
+      documents: documents.map((filePath) => ({
+        filePath,
+        title: filePath.split('/').pop() ?? filePath,
+        readingPosition: { page: 1, location: 0 },
+      })),
+    });
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect(mocks.visibleSurfaces()).toEqual(['launch']);
+  });
+
+  it.each([
+    {
+      launch: 'a restored Reading Session',
+      restore: true,
+      startupPayloads: [],
+    },
+    {
+      launch: 'a Finder open',
+      restore: false,
+      startupPayloads: [{ files: ['/docs/missing.pdf'], page: null, source: 'operatingSystem' }],
+    },
+  ])('ends on the launch screen at its own size when no Document opens at launch with $launch', async ({
+    restore,
+    startupPayloads,
+  }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setSavedReadingSession({
+      schemaVersion: 3,
+      activeDocumentPath: '/docs/missing.pdf',
+      documents: [
+        {
+          filePath: '/docs/missing.pdf',
+          title: 'missing.pdf',
+          readingPosition: { page: 1, location: 0 },
+        },
+      ],
+    });
+    mocks.setStartupPayloads(startupPayloads);
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect({
+      firstReveal: mocks.windowReveals[0],
+      fitted: mocks.events.includes('window:fit'),
+      surfaces: mocks.visibleSurfaces(),
+      controls: mocks.windowControlsVisible(),
+    }).toEqual({
+      firstReveal: { fitted: false, surfaces: ['loading'], controls: false },
+      fitted: false,
+      surfaces: ['launch'],
+      controls: true,
+    });
+  });
+
+  it.each([
+    { launch: 'a restored Reading Session', restore: true, startupPayloads: [] },
+    {
+      launch: 'a Finder open',
+      restore: false,
+      startupPayloads: [{ files: ['/docs/report.pdf'], page: null, source: 'operatingSystem' }],
+    },
+  ])('shows the loading screen, then fits the window before revealing the PDF, at launch with $launch', async ({
+    restore,
+    startupPayloads,
+  }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setStartupPayloads(startupPayloads);
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect({
+      firstReveal: mocks.windowReveals[0],
+      firstFit: mocks.windowFits[0],
+      surfaces: mocks.visibleSurfaces(),
+      controls: mocks.windowControlsVisible(),
+    }).toEqual({
+      firstReveal: { fitted: false, surfaces: ['loading'], controls: false },
+      firstFit: { surfaces: ['loading'] },
+      surfaces: ['reader'],
+      controls: true,
+    });
+  });
+
+  it.each([
+    { launch: 'Restore Previous Session off', restore: false },
+    { launch: 'no saved Documents', restore: true },
+  ])('first shows the window with the launch screen at its own size after startup with $launch', async ({
+    restore,
+  }) => {
+    document.body.innerHTML = readerMarkup;
+    mocks.setUseRealRestoration(true);
+    mocks.setRestorePreviousSession(restore);
+    mocks.setSavedReadingSession({ schemaVersion: 3, activeDocumentPath: null, documents: [] });
+    const { modules } = createReportModules();
+    const { initializeApplication } = await import('../application');
+
+    await initializeApplication(modules);
+
+    expect(mocks.windowReveals[0]).toEqual({ fitted: false, surfaces: ['launch'], controls: true });
+    expect(mocks.events).not.toContain('window:fit');
   });
 
   it('propagates persisted annotation attribution through the application workspace', async () => {
