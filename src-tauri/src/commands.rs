@@ -367,6 +367,42 @@ pub fn fit_main_window_for_pdf(app: AppHandle, fill_available_height: bool) -> R
     Ok(())
 }
 
+/// Sets the window chrome for the surface it shows. `controls` shows the title-bar
+/// buttons: the traffic lights on macOS, the native title bar on Windows and Linux.
+/// `shadow` draws the window shadow, which the transparent loading screen drops.
+#[command]
+pub fn set_window_chrome(
+    window: tauri::WebviewWindow,
+    controls: bool,
+    shadow: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    window
+        .with_webview(move |webview| {
+            use objc2_app_kit::{NSWindow, NSWindowButton};
+
+            // SAFETY: Tauri supplies the NSWindow and runs this closure on the main thread.
+            let Some(window) = (unsafe { webview.ns_window().cast::<NSWindow>().as_ref() }) else {
+                return;
+            };
+            for kind in [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ] {
+                if let Some(button) = window.standardWindowButton(kind) {
+                    button.setHidden(!controls);
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    window
+        .set_decorations(controls)
+        .map_err(|e| e.to_string())?;
+    window.set_shadow(shadow).map_err(|e| e.to_string())
+}
+
 /// Drain queued external Document requests in arrival order.
 #[command]
 pub fn take_external_open_payloads(
