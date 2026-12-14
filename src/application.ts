@@ -60,6 +60,7 @@ import {
   applyToolbarVisibility,
   applyWindowChrome,
   renderRecentFiles,
+  type Surface,
   showSurface,
   surfaceShown,
   updateKeyboardHints,
@@ -434,7 +435,7 @@ const openRecentFile = async (filePath: string): Promise<void> => {
     await openFiles([filePath], {
       intake: documentIntake,
     });
-    showSurface('reader');
+    await presentSurface('reader');
     await refreshAfterOpen();
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
@@ -484,9 +485,19 @@ const chooseAfterFinalSaveFailure = async (): Promise<FinalSaveFailureChoice> =>
     ? 'retry'
     : 'discard';
 
-/** The loading screen is the painted mark alone, so macOS hides the traffic lights while it shows. */
-const setWindowControlsVisible = (visible: boolean) =>
-  invoke('set_window_controls_visible', { visible });
+/**
+ * Shows one surface. Only the reader has window controls: the launch and loading
+ * screens hide the title-bar buttons on every platform.
+ */
+const presentSurface = async (surface: Surface): Promise<void> => {
+  if (surfaceShown(surface)) return;
+  showSurface(surface);
+  try {
+    await invoke('set_window_controls_visible', { visible: surface === 'reader' });
+  } catch (error) {
+    console.error('Failed to update window controls:', error);
+  }
+};
 
 const restoreStartupReadingSession = async (
   payloads: readonly ExternalOpenPayload[],
@@ -501,8 +512,7 @@ const restoreStartupReadingSession = async (
   // restoration, so the window shows the loading screen at its created size
   // while the reader restores hidden behind it.
   if (!applicationShutdown?.isShutdownRequested()) {
-    showSurface('loading');
-    await setWindowControlsVisible(false);
+    await presentSurface('loading');
     const currentWindow = getCurrentWebviewWindow();
     await currentWindow.show();
     await currentWindow.setFocus();
@@ -524,8 +534,7 @@ const restoreStartupReadingSession = async (
       // The window grows while the loading screen still covers it, so the
       // reading-size window only ever shows the Document.
       await applyWindowAfterOpen();
-      showSurface('reader');
-      await setWindowControlsVisible(true);
+      await presentSurface('reader');
       await getCurrentWebviewWindow().setFocus();
     },
     pruneDocument: async (filePath) => {
@@ -671,7 +680,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     prepareShutdown: async () => {
       await documentIntake?.quiesce();
       if (readerActions?.hasUnsavedPdfWork()) {
-        showSurface('reader');
+        await presentSurface('reader');
         await currentWindow.show();
         await currentWindow.setFocus();
       }
@@ -826,7 +835,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       documentOpened: rememberRecentDocument,
       activeDocumentChanged: async () => {
         // The loading screen holds the window until startup has fitted it for the Document.
-        if (!surfaceShown('loading')) showSurface('reader');
+        if (!surfaceShown('loading')) await presentSurface('reader');
       },
       renderingStateChanged: () => {
         if (!readerActions || !documentWorkspace) return;
@@ -858,7 +867,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         await openFiles([filePath], {
           intake: documentIntake,
         });
-        showSurface('reader');
+        await presentSurface('reader');
         await refreshAfterOpen();
       },
       persist: async (snapshot) => {
@@ -895,7 +904,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       const hasDocument = snapshot.documents.length > 0;
       if (!hasDocument) {
         magnifier?.hide();
-        showSurface('launch');
+        void presentSurface('launch');
       }
       updateUI(snapshot, documentWorkspace?.activeRenderingState() ?? null);
       refreshReaderControls();
@@ -1161,8 +1170,9 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     }
 
     // Show the correct initial surface after session/CLI restore has run.
-    showSurface((readerActions?.snapshot().documents.length ?? 0) > 0 ? 'reader' : 'launch');
-    await setWindowControlsVisible(true);
+    await presentSurface(
+      (readerActions?.snapshot().documents.length ?? 0) > 0 ? 'reader' : 'launch',
+    );
 
     // Show window after initialization
     if (!shutdown.isShutdownRequested()) await currentWindow.show();
@@ -1173,7 +1183,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     shutdown.markReady();
     console.error('Initialization error:', error);
     const message = error instanceof Error ? error.message : String(error);
-    showSurface('launch');
+    await presentSurface('launch');
     const status = document.getElementById('version-info');
     if (status) {
       status.setAttribute('role', 'alert');
@@ -1181,7 +1191,6 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     }
     if (!shutdown.isShutdownRequested()) {
       try {
-        await setWindowControlsVisible(true);
         await currentWindow.show();
         await currentWindow.setFocus();
       } catch (windowError) {

@@ -367,7 +367,8 @@ pub fn fit_main_window_for_pdf(app: AppHandle, fill_available_height: bool) -> R
     Ok(())
 }
 
-/// Shows or hides the macOS traffic lights. Other platforms keep their native title bar.
+/// Shows or hides the window's title-bar buttons: the traffic lights on macOS, the
+/// native title bar on Windows and Linux.
 #[command]
 pub fn set_window_controls_visible(
     window: tauri::WebviewWindow,
@@ -397,8 +398,7 @@ pub fn set_window_controls_visible(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, visible);
-        Ok(())
+        window.set_decorations(visible).map_err(|e| e.to_string())
     }
 }
 

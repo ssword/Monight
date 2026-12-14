@@ -11,7 +11,7 @@ const SURFACE_ELEMENT_IDS = {
 } as const;
 
 /** The window's surfaces: the launch screen, the loading screen of a launch with a PDF, and the reader. */
-type Surface = keyof typeof SURFACE_ELEMENT_IDS;
+export type Surface = keyof typeof SURFACE_ELEMENT_IDS;
 
 /** Shows exactly one surface and hides the others. */
 export function showSurface(surface: Surface): void {

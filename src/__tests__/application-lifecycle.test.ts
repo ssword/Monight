@@ -601,6 +601,7 @@ describe('application lifecycle composition', () => {
       'report.pdf',
       'Page 1 of 12',
     ]);
+    expect(mocks.windowControlsVisible(), 'reader window controls').toBe(true);
 
     const closeTab = mocks.listeners.get('menu-close-tab');
     expect(closeTab).toBeDefined();
@@ -618,6 +619,7 @@ describe('application lifecycle composition', () => {
       fileName: 'No file loaded',
       pageStatus: '',
     });
+    expect(mocks.windowControlsVisible(), 'launch screen window controls').toBe(false);
   });
 
   it('opens a restored Reading Session without ever showing the launch screen', async () => {
@@ -703,7 +705,7 @@ describe('application lifecycle composition', () => {
       firstReveal: { fitted: false, surfaces: ['loading'], controls: false },
       fitted: false,
       surfaces: ['launch'],
-      controls: true,
+      controls: false,
     });
   });
 
@@ -755,7 +757,11 @@ describe('application lifecycle composition', () => {
 
     await initializeApplication(modules);
 
-    expect(mocks.windowReveals[0]).toEqual({ fitted: false, surfaces: ['launch'], controls: true });
+    expect(mocks.windowReveals[0]).toEqual({
+      fitted: false,
+      surfaces: ['launch'],
+      controls: false,
+    });
     expect(mocks.events).not.toContain('window:fit');
   });
 
