@@ -3,13 +3,20 @@ import { pageImage, viewerState } from './embedpdf-reader-chrome.mjs';
 
 /**
  * Opens the smoke reader and counts, every animation frame from document start, the frames
- * that show the launch screen, the loading screen, and the loading screen with its art loaded.
+ * that show the launch screen, the loading screen, the loading screen with its art loaded, and
+ * the loading screen over a page background (the window is transparent around the art).
  */
 async function launchReader(browser, origin, params) {
   const page = await browser.newPage();
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
-    const frames = { painted: 0, launchScreen: 0, loadingScreen: 0, loadingArt: 0 };
+    const frames = {
+      painted: 0,
+      launchScreen: 0,
+      loadingScreen: 0,
+      loadingArt: 0,
+      loadingBackdrop: 0,
+    };
     window.surfaceFrames = frames;
     const record = () => {
       frames.painted += 1;
@@ -18,6 +25,11 @@ async function launchReader(browser, origin, params) {
         frames.loadingScreen += 1;
         const art = document.querySelector('#loading-container img');
         if (art?.checkVisibility() && art.complete && art.naturalWidth > 0) frames.loadingArt += 1;
+        const painted = (element) =>
+          getComputedStyle(element).backgroundColor !== 'rgba(0, 0, 0, 0)';
+        const backdrops = [document.documentElement, document.body, document.getElementById('app')];
+        backdrops.push(document.getElementById('loading-container'));
+        if (backdrops.some((element) => element && painted(element))) frames.loadingBackdrop += 1;
       }
       requestAnimationFrame(record);
     };
@@ -71,6 +83,12 @@ async function checkOpeningZoom(browser, origin, { params, open, name, zoom, des
         'The loading screen never showed while opening at launch',
       );
       assert.ok(frames.loadingArt > 0, 'The loading screen never showed its art');
+      assert.equal(frames.loadingBackdrop, 0, 'The loading screen painted a background');
+      assert.notEqual(
+        await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+        'rgba(0, 0, 0, 0)',
+        'The reader has no background',
+      );
     }
   } catch (error) {
     throw new Error(description, { cause: error });

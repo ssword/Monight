@@ -23,7 +23,8 @@ import {
 
 const mocks = vi.hoisted(() => {
   const events: string[] = [];
-  const windowReveals: { fitted: boolean; surfaces: string[]; controls: boolean }[] = [];
+  type WindowChrome = { controls: boolean; shadow: boolean };
+  const windowReveals: { fitted: boolean; surfaces: string[]; chrome: WindowChrome }[] = [];
   const windowFits: { surfaces: string[] }[] = [];
   const surfaceIds = {
     launch: 'splash-container',
@@ -36,8 +37,8 @@ const mocks = vi.hoisted(() => {
       .filter(([, id]) => document.getElementById(id)?.classList.contains('hidden') === false)
       .map(([surface]) => surface);
   let startupPayloads: unknown[] = [];
-  /** Whether the macOS traffic lights show. */
-  let windowControlsVisible = true;
+  /** The title-bar buttons and window shadow the window shows. */
+  let windowChrome: WindowChrome = { controls: true, shadow: true };
   const listeners = new Map<string, () => void | Promise<void>>();
   let closeHandler: ((event: { preventDefault: () => void }) => void | Promise<void>) | null = null;
   let auxiliaryCloseHandler:
@@ -79,13 +80,13 @@ const mocks = vi.hoisted(() => {
       windowReveals.push({
         fitted: events.includes('window:fit'),
         surfaces: visibleSurfaces(),
-        controls: windowControlsVisible,
+        chrome: windowChrome,
       });
     },
-    setWindowControlsVisible(visible: boolean) {
-      windowControlsVisible = visible;
+    setWindowChrome(chrome: WindowChrome) {
+      windowChrome = { controls: chrome.controls, shadow: chrome.shadow };
     },
-    windowControlsVisible: () => windowControlsVisible,
+    windowChrome: () => windowChrome,
     recordWindowFit() {
       events.push('window:fit');
       windowFits.push({ surfaces: visibleSurfaces() });
@@ -148,7 +149,7 @@ const mocks = vi.hoisted(() => {
       windowReveals.length = 0;
       windowFits.length = 0;
       startupPayloads = [];
-      windowControlsVisible = true;
+      windowChrome = { controls: true, shadow: true };
       listeners.clear();
       closeHandler = null;
       auxiliaryCloseHandler = null;
@@ -180,9 +181,11 @@ vi.mock('@tauri-apps/api/app', () => ({
   getTauriVersion: vi.fn(async () => '2.11.0'),
 }));
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async (command: string, args?: { visible?: boolean }) => {
+  invoke: vi.fn(async (command: string, args?: unknown) => {
     mocks.events.push(`invoke:${command}`);
-    if (command === 'set_window_controls_visible') mocks.setWindowControlsVisible(!!args?.visible);
+    if (command === 'set_window_chrome') {
+      mocks.setWindowChrome(args as { controls: boolean; shadow: boolean });
+    }
     if (command === 'take_application_quit_request') return mocks.takePendingQuit();
     if (command === 'take_external_open_payloads') return mocks.takeStartupPayloads();
     return undefined;
@@ -532,6 +535,11 @@ const readerMarkup = (() => {
 })();
 
 /** Real restoration and intake over one openable PDF, /docs/report.pdf; every other path is missing. */
+/** Window chrome by surface: only the reader has title-bar buttons; the transparent loading screen has no shadow. */
+const READER_CHROME = { controls: true, shadow: true };
+const LAUNCH_CHROME = { controls: false, shadow: true };
+const LOADING_CHROME = { controls: false, shadow: false };
+
 function createReportModules(): {
   modules: ApplicationModules;
   destroyRuntime: ReturnType<typeof vi.fn>;
@@ -601,7 +609,7 @@ describe('application lifecycle composition', () => {
       'report.pdf',
       'Page 1 of 12',
     ]);
-    expect(mocks.windowControlsVisible(), 'reader window controls').toBe(true);
+    expect(mocks.windowChrome(), 'reader window chrome').toEqual(READER_CHROME);
 
     const closeTab = mocks.listeners.get('menu-close-tab');
     expect(closeTab).toBeDefined();
@@ -619,7 +627,7 @@ describe('application lifecycle composition', () => {
       fileName: 'No file loaded',
       pageStatus: '',
     });
-    expect(mocks.windowControlsVisible(), 'launch screen window controls').toBe(false);
+    expect(mocks.windowChrome(), 'launch screen window chrome').toEqual(LAUNCH_CHROME);
   });
 
   it('opens a restored Reading Session without ever showing the launch screen', async () => {
@@ -700,12 +708,12 @@ describe('application lifecycle composition', () => {
       firstReveal: mocks.windowReveals[0],
       fitted: mocks.events.includes('window:fit'),
       surfaces: mocks.visibleSurfaces(),
-      controls: mocks.windowControlsVisible(),
+      chrome: mocks.windowChrome(),
     }).toEqual({
-      firstReveal: { fitted: false, surfaces: ['loading'], controls: false },
+      firstReveal: { fitted: false, surfaces: ['loading'], chrome: LOADING_CHROME },
       fitted: false,
       surfaces: ['launch'],
-      controls: false,
+      chrome: LAUNCH_CHROME,
     });
   });
 
@@ -733,12 +741,12 @@ describe('application lifecycle composition', () => {
       firstReveal: mocks.windowReveals[0],
       firstFit: mocks.windowFits[0],
       surfaces: mocks.visibleSurfaces(),
-      controls: mocks.windowControlsVisible(),
+      chrome: mocks.windowChrome(),
     }).toEqual({
-      firstReveal: { fitted: false, surfaces: ['loading'], controls: false },
+      firstReveal: { fitted: false, surfaces: ['loading'], chrome: LOADING_CHROME },
       firstFit: { surfaces: ['loading'] },
       surfaces: ['reader'],
-      controls: true,
+      chrome: READER_CHROME,
     });
   });
 
@@ -760,7 +768,7 @@ describe('application lifecycle composition', () => {
     expect(mocks.windowReveals[0]).toEqual({
       fitted: false,
       surfaces: ['launch'],
-      controls: false,
+      chrome: LAUNCH_CHROME,
     });
     expect(mocks.events).not.toContain('window:fit');
   });

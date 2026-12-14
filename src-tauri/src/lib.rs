@@ -349,7 +349,7 @@ pub fn run() {
             menu::set_menu_submenu_items,
             commands::print_pdf,
             commands::fit_main_window_for_pdf,
-            commands::set_window_controls_visible,
+            commands::set_window_chrome,
             commands::actual_size_zoom,
             commands::take_external_open_payloads,
             commands::validate_open_path,

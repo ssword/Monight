@@ -367,39 +367,40 @@ pub fn fit_main_window_for_pdf(app: AppHandle, fill_available_height: bool) -> R
     Ok(())
 }
 
-/// Shows or hides the window's title-bar buttons: the traffic lights on macOS, the
-/// native title bar on Windows and Linux.
+/// Sets the window chrome for the surface it shows. `controls` shows the title-bar
+/// buttons: the traffic lights on macOS, the native title bar on Windows and Linux.
+/// `shadow` draws the window shadow, which the transparent loading screen drops.
 #[command]
-pub fn set_window_controls_visible(
+pub fn set_window_chrome(
     window: tauri::WebviewWindow,
-    visible: bool,
+    controls: bool,
+    shadow: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSWindow, NSWindowButton};
+    window
+        .with_webview(move |webview| {
+            use objc2_app_kit::{NSWindow, NSWindowButton};
 
-        // AppKit is main-thread only; a synchronous command runs there.
-        MainThreadMarker::new().ok_or("Window controls change off the main thread")?;
-        let ns_window = window.ns_window().map_err(|e| e.to_string())?;
-        // SAFETY: Tauri owns this NSWindow for the window's lifetime, and we are on the main thread.
-        let ns_window = unsafe { ns_window.cast::<NSWindow>().as_ref() }
-            .ok_or("Main window has no NSWindow")?;
-        for kind in [
-            NSWindowButton::CloseButton,
-            NSWindowButton::MiniaturizeButton,
-            NSWindowButton::ZoomButton,
-        ] {
-            if let Some(button) = ns_window.standardWindowButton(kind) {
-                button.setHidden(!visible);
+            // SAFETY: Tauri supplies the NSWindow and runs this closure on the main thread.
+            let Some(window) = (unsafe { webview.ns_window().cast::<NSWindow>().as_ref() }) else {
+                return;
+            };
+            for kind in [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ] {
+                if let Some(button) = window.standardWindowButton(kind) {
+                    button.setHidden(!controls);
+                }
             }
-        }
-        Ok(())
-    }
+        })
+        .map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "macos"))]
-    {
-        window.set_decorations(visible).map_err(|e| e.to_string())
-    }
+    window
+        .set_decorations(controls)
+        .map_err(|e| e.to_string())?;
+    window.set_shadow(shadow).map_err(|e| e.to_string())
 }
 
 /// Drain queued external Document requests in arrival order.

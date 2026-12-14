@@ -11,6 +11,7 @@
   },
   "app": {
     "withGlobalTauri": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -23,7 +24,7 @@
         "visible": false,
         "center": true,
         "decorations": true,
-        "transparent": false
+        "transparent": true
       }
     ],
     "security": {

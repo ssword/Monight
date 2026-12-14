@@ -13,8 +13,9 @@ const SURFACE_ELEMENT_IDS = {
 /** The window's surfaces: the launch screen, the loading screen of a launch with a PDF, and the reader. */
 export type Surface = keyof typeof SURFACE_ELEMENT_IDS;
 
-/** Shows exactly one surface and hides the others. */
+/** Shows exactly one surface and hides the others; `data-surface` on the root names it for the stylesheet. */
 export function showSurface(surface: Surface): void {
+  document.documentElement.dataset.surface = surface;
   for (const [name, id] of Object.entries(SURFACE_ELEMENT_IDS)) {
     document.getElementById(id)?.classList.toggle('hidden', name !== surface);
   }

@@ -486,14 +486,22 @@ const chooseAfterFinalSaveFailure = async (): Promise<FinalSaveFailureChoice> =>
     : 'discard';
 
 /**
- * Shows one surface. Only the reader has window controls: the launch and loading
- * screens hide the title-bar buttons on every platform.
+ * The window chrome of each surface. Only the reader has title-bar buttons. The
+ * loading screen is the painted mark alone in a transparent window, so it drops
+ * the window shadow too.
  */
+const WINDOW_CHROME: Readonly<Record<Surface, { controls: boolean; shadow: boolean }>> = {
+  launch: { controls: false, shadow: true },
+  loading: { controls: false, shadow: false },
+  reader: { controls: true, shadow: true },
+};
+
+/** Shows one surface with its window chrome. */
 const presentSurface = async (surface: Surface): Promise<void> => {
   if (surfaceShown(surface)) return;
   showSurface(surface);
   try {
-    await invoke('set_window_controls_visible', { visible: surface === 'reader' });
+    await invoke('set_window_chrome', WINDOW_CHROME[surface]);
   } catch (error) {
     console.error('Failed to update window controls:', error);
   }
