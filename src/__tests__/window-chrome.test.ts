@@ -189,6 +189,16 @@ describe('platform title bar', () => {
     });
   });
 
+  it('makes the main window transparent so the loading screen shows the painted mark alone', () => {
+    const config = JSON.parse(projectFile('src-tauri/tauri.conf.json')) as {
+      app: { macOSPrivateApi?: boolean };
+    };
+    expect(baseMain).toMatchObject({ transparent: true });
+    // macOS transparency goes through Tauri's private-API feature.
+    expect(config.app.macOSPrivateApi).toBe(true);
+    expect(projectFile('src-tauri/Cargo.toml')).toMatch(/tauri = \{[^}]*"macos-private-api"/);
+  });
+
   it('lets the toolbar drag the window while its controls stay clickable', () => {
     loadAppShell();
     expect(document.getElementById('toolbar')?.dataset.tauriDragRegion).toBe('deep');

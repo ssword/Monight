@@ -130,6 +130,38 @@ body.pdf-loaded {
   height: var(--toolbar-height);
 }
 
+/* Loading screen: the painted mark alone. The window is transparent, so the page
+   paints no background while it shows; `color-scheme` is reset because a dark
+   scheme can give the page an opaque default backdrop. */
+:root[data-surface="loading"] {
+  color-scheme: normal;
+}
+
+:root[data-surface="loading"] body {
+  background-color: transparent;
+}
+
+#loading-container {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+/* The art fills the window as created (550 x 420) less a 16px margin, and keeps
+   that size while the window grows to reading size behind it. */
+.loading-art {
+  width: 100%;
+  height: 100%;
+  max-width: 518px;
+  max-height: 388px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
 .splash-brand {
   display: flex;
   flex-direction: column;
@@ -138,21 +170,10 @@ body.pdf-loaded {
 }
 
 .splash-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
+  width: 75px;
+  height: 64px;
   margin-bottom: 14px;
-  color: var(--accent-ink);
-  background-color: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-}
-
-.splash-mark svg {
-  width: 28px;
-  height: 28px;
+  pointer-events: none;
 }
 
 .app-title {
