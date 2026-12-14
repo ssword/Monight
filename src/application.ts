@@ -486,12 +486,12 @@ const chooseAfterFinalSaveFailure = async (): Promise<FinalSaveFailureChoice> =>
     : 'discard';
 
 /**
- * The window chrome of each surface. Only the reader has title-bar buttons. The
- * loading screen is the painted mark alone in a transparent window, so it drops
- * the window shadow too.
+ * The window chrome of each surface. The launch screen and the reader are for
+ * interaction, so they keep the title-bar buttons. The loading screen is only
+ * watched: the painted mark alone in a transparent window, with no buttons or shadow.
  */
 const WINDOW_CHROME: Readonly<Record<Surface, { controls: boolean; shadow: boolean }>> = {
-  launch: { controls: false, shadow: true },
+  launch: { controls: true, shadow: true },
   loading: { controls: false, shadow: false },
   reader: { controls: true, shadow: true },
 };

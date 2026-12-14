@@ -535,9 +535,9 @@ const readerMarkup = (() => {
 })();
 
 /** Real restoration and intake over one openable PDF, /docs/report.pdf; every other path is missing. */
-/** Window chrome by surface: only the reader has title-bar buttons; the transparent loading screen has no shadow. */
+/** Window chrome by surface: only the transparent loading screen drops the title-bar buttons and shadow. */
 const READER_CHROME = { controls: true, shadow: true };
-const LAUNCH_CHROME = { controls: false, shadow: true };
+const LAUNCH_CHROME = { controls: true, shadow: true };
 const LOADING_CHROME = { controls: false, shadow: false };
 
 function createReportModules(): {
