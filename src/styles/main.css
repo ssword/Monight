@@ -150,9 +150,14 @@ body.pdf-loaded {
   height: 100%;
 }
 
+/* The art fills the window as created (550 x 420) less a 16px margin, and keeps
+   that size while the window grows to reading size behind it. */
 .loading-art {
-  width: 220px;
-  height: 220px;
+  width: 100%;
+  height: 100%;
+  max-width: 518px;
+  max-height: 388px;
+  object-fit: contain;
   pointer-events: none;
   user-select: none;
 }

@@ -3,18 +3,17 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
-// The launch screen's icon: the transparent painted M and moon, cropped to the
-// paint so it fills its box, at 3x its 64 CSS px height.
+// The painted M and moon for the launch and loading screens: the transparent
+// foreground cropped to the paint, so it fills its box, at the source's resolution.
 const root = fileURLToPath(new URL('../', import.meta.url));
 const source = join(root, 'design/app-icon-painted-2026/Monight.icon/Assets/painted-m-moon.png');
 const output = join(root, 'src/assets/painted-m-mark.png');
-const height = 192;
 
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
   const png = await page.evaluate(
-    async ({ dataUrl, height }) => {
+    async (dataUrl) => {
       const image = new Image();
       image.src = dataUrl;
       await image.decode();
@@ -43,20 +42,14 @@ try {
       right = Math.min(image.width - 1, right + margin);
       bottom = Math.min(image.height - 1, bottom + margin);
 
-      const cropWidth = right - left + 1;
-      const cropHeight = bottom - top + 1;
-      const width = Math.round((cropWidth * height) / cropHeight);
-      const bitmap = await createImageBitmap(image, left, top, cropWidth, cropHeight, {
-        resizeWidth: width,
-        resizeHeight: height,
-        resizeQuality: 'high',
-      });
+      const width = right - left + 1;
+      const height = bottom - top + 1;
       const target = new OffscreenCanvas(width, height);
-      target.getContext('2d').drawImage(bitmap, 0, 0);
+      target.getContext('2d').drawImage(image, left, top, width, height, 0, 0, width, height);
       const blob = await target.convertToBlob({ type: 'image/png' });
       return Array.from(new Uint8Array(await blob.arrayBuffer()));
     },
-    { dataUrl: `data:image/png;base64,${readFileSync(source).toString('base64')}`, height },
+    `data:image/png;base64,${readFileSync(source).toString('base64')}`,
   );
   writeFileSync(output, Uint8Array.from(png));
   console.log(`Wrote ${relative(root, output)}`);
