@@ -53,3 +53,9 @@ Use case: logo-brand. Asset type: production app icon for Monight, square 1024 x
 the loading screen, which shows it at 220 CSS px. Regenerate it with
 `npx tauri icon design/app-icon-painted-2026/Monight.icon/Assets/painted-m-moon.png --png 440 --output <dir>`
 and copy `<dir>/440x440.png` over it.
+
+## Launch screen mark
+
+`src/assets/painted-m-mark.png` is the same transparent foreground cropped to
+the paint, so the M fills the launch screen's 75 × 64 CSS px icon slot. It is
+192 px tall, 3x that slot. Regenerate it with `node scripts/generate-launch-mark.mjs`.

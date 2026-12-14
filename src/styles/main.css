@@ -156,21 +156,10 @@ body.pdf-loaded {
 }
 
 .splash-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
+  width: 75px;
+  height: 64px;
   margin-bottom: 14px;
-  color: var(--accent-ink);
-  background-color: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-}
-
-.splash-mark svg {
-  width: 28px;
-  height: 28px;
+  pointer-events: none;
 }
 
 .app-title {
