@@ -15,6 +15,7 @@
 // closes, and is offered to Rotate through `selectedPages()`.
 
 import type { DocumentQuery } from '../reader/document-queries';
+import type { InteractiveSearch } from '../reader/document-rendering';
 import type { DispatchReaderAction } from '../reader/reader-actions';
 import { buildFilterCSS, type FilterSettings } from '../scripts/filters';
 import type { BookmarkAuthority } from './bookmarks';
@@ -47,6 +48,8 @@ export interface SidebarDocument {
   readonly currentPage: number;
   readonly filterSettings: FilterSettings;
   readonly query: DocumentQuery | null;
+  /** The search the toolbar Search field drives; its hits are highlighted on the pages. */
+  readonly interactiveSearch?: InteractiveSearch | null;
   /**
    * Each page's Page Rotation (quarter turns), in page order; a change
    * re-renders that page's thumbnail. Absent when unknown.

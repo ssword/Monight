@@ -47,6 +47,7 @@ const createViewerRuntime = (
   applyFilter: vi.fn(),
   setVisible: vi.fn(),
   search: vi.fn(async () => []),
+  interactiveSearch: { find: vi.fn(async () => []), select: vi.fn(), end: vi.fn() },
   outline: vi.fn(async () => []),
   metadata: vi.fn(async () => null),
   resolveLinkTarget: vi.fn(async () => null),
@@ -812,6 +813,33 @@ describe('EmbedPDF Document surface', () => {
 
     expect(destroyViewer).toHaveBeenCalledOnce();
     expect(document.querySelector('.embedpdf-document-surface')).toBeNull();
+  });
+
+  it("leaves a closed Document's interactive search alone", async () => {
+    const runtime = createViewerRuntime();
+    const factory = createEmbedPdfDocumentSurfaceFactory({ createViewer: async () => runtime });
+    const surface = await factory({
+      filePath: '/docs/report.pdf',
+      title: 'report.pdf',
+      bytes: new Uint8Array([1]),
+      callbacks: {
+        readingPositionObserved: vi.fn(),
+        readingPositionSettled: vi.fn(),
+        stateChanged: vi.fn(),
+        pageNavigationRequested: vi.fn(async () => undefined),
+        zoomIntentRequested: vi.fn(async () => undefined),
+      },
+    });
+    const search = surface.rendering.interactiveSearch;
+
+    surface.rendering.destroy();
+
+    await expect(search?.find('moon', { isCancelled: () => false })).resolves.toEqual([]);
+    search?.select(0);
+    search?.end();
+    expect(runtime.interactiveSearch.find).not.toHaveBeenCalled();
+    expect(runtime.interactiveSearch.select).not.toHaveBeenCalled();
+    expect(runtime.interactiveSearch.end).not.toHaveBeenCalled();
   });
 
   it('captures originating Documents and rejects callbacks and Queries from a closed generation', async () => {
