@@ -10,6 +10,47 @@ import {
   until,
 } from './embedpdf-reader-chrome.mjs';
 
+const HIT = 'rgb(255, 255, 0)';
+const ACTIVE_HIT = 'rgb(255, 191, 0)';
+
+/** The background colour of each search-highlight box on the pages, in document order. */
+const searchHighlightColours = (page) =>
+  page.evaluate(() => {
+    const colours = [];
+    const visit = (root) => {
+      for (const element of root.querySelectorAll('*')) {
+        const style = element.style;
+        if (
+          style?.position === 'absolute' &&
+          style.mixBlendMode === 'multiply' &&
+          style.backgroundColor
+        ) {
+          colours.push(style.backgroundColor);
+        }
+        if (element.shadowRoot) visit(element.shadowRoot);
+      }
+    };
+    visit(document);
+    return colours;
+  });
+
+/** The highlight colours once `settled` accepts them, or the last ones seen after 5 s. */
+async function settledSearchHighlights(page, settled) {
+  let colours = [];
+  await until(
+    async () => {
+      colours = await searchHighlightColours(page);
+      return settled(colours);
+    },
+    'Search highlights did not settle',
+    5_000,
+  ).catch(() => undefined);
+  return colours;
+}
+
+const equalColours = (expected) => (colours) =>
+  JSON.stringify(colours) === JSON.stringify(expected);
+
 export async function verifyNavigation(browser, origin) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   const externalRequests = [];
@@ -49,11 +90,17 @@ export async function verifyNavigation(browser, origin) {
     'Page 2',
   ]);
   assert.deepEqual(await results.locator('mark').allTextContents(), ['moon', 'moon', 'moon']);
+  assert.equal(
+    (await settledSearchHighlights(page, (colours) => colours.length === 3)).length,
+    3,
+    'The pages must highlight every search hit',
+  );
   await page.waitForTimeout(600);
   const before = await page.evaluate(() => ({
     snapshot: window.navigationSmoke.reader.snapshot(),
     text: document.getElementById('reader-sidebar').textContent,
   }));
+  const highlightsBefore = await searchHighlightColours(page);
   const matches = await page.evaluate(() => window.navigationSmoke.reader.query().search('sun'));
   assert.equal(matches.length, 1);
   assert.equal(matches[0].pageNumber, 3);
@@ -66,6 +113,11 @@ export async function verifyNavigation(browser, origin) {
     after,
     before,
     'Document Queries must not alter interactive search or Reading Session',
+  );
+  assert.deepEqual(
+    await searchHighlightColours(page),
+    highlightsBefore,
+    'Document Queries must not alter the search highlights',
   );
   await page.evaluate(() => {
     window.navigationSmoke.actions.length = 0;
@@ -84,6 +136,11 @@ export async function verifyNavigation(browser, origin) {
     ['activateDocumentTarget'],
     'A search result must go to its hit through one go-to-target Reader Action',
   );
+  assert.deepEqual(
+    await settledSearchHighlights(page, equalColours([HIT, HIT, ACTIVE_HIT])),
+    [HIT, HIT, ACTIVE_HIT],
+    'The clicked page-2 result must be the active search highlight',
+  );
   // Exercise the retained shortcut matcher with a real input event in the field.
   await search.focus();
   await search.press('ArrowRight');
@@ -95,6 +152,11 @@ export async function verifyNavigation(browser, origin) {
   // Clearing the search restores the hidden sidebar without persisting the takeover.
   await search.fill('');
   await monightSidebar.waitFor({ state: 'hidden' });
+  assert.deepEqual(
+    await settledSearchHighlights(page, equalColours([])),
+    [],
+    'Clearing the search must remove its highlights',
+  );
   assert.equal(
     await page.evaluate(() => window.navigationSmoke.chromePreferences.snapshot().sidebarMode),
     'thumbnails',
