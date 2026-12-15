@@ -186,6 +186,7 @@ export function embedPdfCanScrollSideways(
     : scroller.scrollLeft > 0;
 }
 
+// EmbedPDF 2.15.0 DOM integration. Revalidate against the actual runtime on upgrade.
 export function embedPdfReadingFilterStyle(): string {
   return `
     ${EMBEDPDF_VIEWPORT_SELECTOR} {
@@ -193,8 +194,28 @@ export function embedPdfReadingFilterStyle(): string {
          WebKit scroll anchoring otherwise adds a page when one is evicted. */
       overflow-anchor: none;
     }
-    ${EMBEDPDF_VIEWPORT_SELECTOR} > div {
+    /* Each page's layers except the search layer, whose hit boxes are scaled 1.02. */
+    ${EMBEDPDF_VIEWPORT_SELECTOR} [style*="touch-action: none"]:has(> img)
+      > :not(:has(> [style*="scale(1.02)"])) {
       filter: var(--monight-reading-filter, none);
+      /* A filtered layer contains its positioned content, so it takes the page's box. It is
+         composited so that the Zoom Animation does not refilter it every frame. */
+      position: absolute;
+      inset: 0;
+      will-change: transform;
+    }
+    /* Only a layer's content takes pointer events, so empty page area still targets the page. */
+    ${EMBEDPDF_VIEWPORT_SELECTOR} [style*="touch-action: none"]:has(> img)
+      > :not([style*="pointer-events: none"]) {
+      pointer-events: none !important;
+    }
+    ${EMBEDPDF_VIEWPORT_SELECTOR} [style*="touch-action: none"]:has(> img)
+      > :not([style*="pointer-events: none"]) > * {
+      pointer-events: auto;
+    }
+    ${EMBEDPDF_VIEWPORT_SELECTOR} [style*="scale(1.02)"] {
+      mix-blend-mode: normal !important;
+      opacity: 0.4 !important;
     }
   `;
 }

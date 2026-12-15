@@ -22,9 +22,9 @@ build-time engine selection is required.
 - Monight owns configurable reader shortcuts. Its capture listener leaves editable
   inputs and tab focus navigation to their controls. Equivalent viewer shortcuts are
   removed; remaining viewer tool shortcuts run only for the visible Document.
-- Filters apply once to page layers inside the pinned viewer's viewport, excluding
-  chrome. The selector is specific to EmbedPDF 2.15.0 and covered by a browser contract;
-  revalidate it when upgrading the package.
+- Filters apply once to each page layer inside the pinned viewer's viewport except the
+  search highlights, and never to chrome. The selectors are specific to EmbedPDF 2.15.0
+  and covered by a browser contract; revalidate them when upgrading the package.
 
 `DocumentWorkspace.viewTransform(filePath)` returns a detached, read-only
 `DocumentViewTransform`: actual scale, Zoom Intent, view mode, and filter CSS. It
