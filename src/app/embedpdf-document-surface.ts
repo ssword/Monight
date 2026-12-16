@@ -128,6 +128,16 @@ export function createEmbedPdfDocumentSurfaceFactory({
       revealAnnotation: (annotationId) => {
         if (!destroyPromise) openedViewer.revealAnnotation(annotationId);
       },
+      interactiveSearch: {
+        find: async (text, options) =>
+          destroyPromise ? [] : openedViewer.interactiveSearch.find(text, options),
+        select: (index) => {
+          if (!destroyPromise) openedViewer.interactiveSearch.select(index);
+        },
+        end: () => {
+          if (!destroyPromise) openedViewer.interactiveSearch.end();
+        },
+      },
       selectedAnnotation: () =>
         !destroyPromise && editable() ? openedViewer.selectedAnnotation() : null,
       getScrollPosition: () => 0,

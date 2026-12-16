@@ -15,6 +15,7 @@ import {
 } from '../app/reader-sidebar';
 import type { PdfSearchMatch } from '../lib/document-features';
 import type { DocumentQuery } from '../reader/document-queries';
+import type { InteractiveSearch } from '../reader/document-rendering';
 import type { ReaderAction } from '../reader/reader-actions';
 import type { FilterSettings } from '../scripts/filters';
 
@@ -46,20 +47,23 @@ function createStorage(initial?: unknown) {
   return { storage, writes };
 }
 
-function fakeQuery(filePath: string, matches: readonly PdfSearchMatch[] = MATCHES) {
-  const search = vi.fn(async (text: string) =>
-    matches.filter((match) => match.excerpt.toLowerCase().includes(text.trim().toLowerCase())),
-  );
+function fakeQuery(filePath: string) {
   return {
-    search,
-    query: {
-      filePath,
-      generation: 1,
-      isCurrent: () => true,
-      search,
-      thumbnail: vi.fn(async () => document.createElement('canvas')),
-    } as unknown as DocumentQuery,
-  };
+    filePath,
+    generation: 1,
+    isCurrent: () => true,
+    thumbnail: vi.fn(async () => document.createElement('canvas')),
+  } as unknown as DocumentQuery;
+}
+
+function fakeSearch(matches: readonly PdfSearchMatch[] = MATCHES) {
+  return {
+    find: vi.fn(async (text: string) =>
+      matches.filter((match) => match.excerpt.toLowerCase().includes(text.trim().toLowerCase())),
+    ),
+    select: vi.fn(),
+    end: vi.fn(),
+  } satisfies InteractiveSearch;
 }
 
 const flush = async () => {
@@ -142,7 +146,8 @@ describe('sidebar search', () => {
       pageCount: 3,
       currentPage: 1,
       filterSettings: ORIGINAL,
-      query: fakeQuery('/docs/report.pdf').query,
+      query: fakeQuery('/docs/report.pdf'),
+      interactiveSearch: fakeSearch(),
     };
   });
 
@@ -180,6 +185,30 @@ describe('sidebar search', () => {
         target: { readingPosition: { page: 1, location: 0.75 } },
       },
     ]);
+  });
+
+  it('makes a clicked result the current hit on the pages', async () => {
+    const search = fakeSearch();
+    active = { ...(active as SidebarDocument), interactiveSearch: search };
+    await mount();
+    await type('moon');
+
+    results()[2]?.click();
+
+    expect(search.select.mock.calls).toEqual([[2]]);
+  });
+
+  it('ends the search on the pages when the field is cleared', async () => {
+    const search = fakeSearch();
+    active = { ...(active as SidebarDocument), interactiveSearch: search };
+    await mount();
+    await type('moon');
+    expect(search.end).not.toHaveBeenCalled();
+
+    await type('');
+
+    expect(search.end).toHaveBeenCalledOnce();
+    expect(search.find).toHaveBeenCalledOnce();
   });
 
   it('restores a hidden sidebar when the search is cleared', async () => {
@@ -252,32 +281,63 @@ describe('sidebar search', () => {
   it('searches the newly active Document after a switch', async () => {
     await mount();
     await type('moon');
-    const other = fakeQuery('/docs/thesis.pdf', [
+    const other = fakeSearch([
       { pageNumber: 2, pageOccurrence: 0, index: 0, excerpt: 'moonlight', location: 0 },
     ]);
-    active = { ...(active as SidebarDocument), filePath: '/docs/thesis.pdf', query: other.query };
+    active = {
+      ...(active as SidebarDocument),
+      filePath: '/docs/thesis.pdf',
+      query: fakeQuery('/docs/thesis.pdf'),
+      interactiveSearch: other,
+    };
 
     sidebar.refresh();
     await flush();
 
-    expect(other.search).toHaveBeenCalledWith('moon', expect.anything());
+    expect(other.find).toHaveBeenCalledWith('moon', expect.anything());
     expect(pageHeadings()).toEqual(['Page 2']);
     results()[0]?.click();
     expect(dispatched[0]).toMatchObject({ filePath: '/docs/thesis.pdf' });
+    expect(other.select.mock.calls).toEqual([[0]]);
+  });
+
+  it("ends the previous Document's search on the pages after a switch", async () => {
+    const previous = fakeSearch();
+    active = { ...(active as SidebarDocument), interactiveSearch: previous };
+    await mount();
+    await type('moon');
+    const other = fakeSearch();
+    active = {
+      ...(active as SidebarDocument),
+      filePath: '/docs/thesis.pdf',
+      interactiveSearch: other,
+    };
+
+    sidebar.refresh();
+    await flush();
+
+    expect(previous.end).toHaveBeenCalledOnce();
+    expect(other.end).not.toHaveBeenCalled();
+    results()[1]?.click();
+    expect(previous.select).not.toHaveBeenCalled();
+    expect(other.select.mock.calls).toEqual([[1]]);
   });
 
   it('does not re-run the search on unrelated refreshes', async () => {
-    const { query, search } = fakeQuery('/docs/report.pdf');
-    active = { ...(active as SidebarDocument), query };
+    const search = fakeSearch();
+    active = { ...(active as SidebarDocument), interactiveSearch: search };
     await mount();
     await type('moon');
     sidebar.refresh();
     sidebar.refresh();
 
-    expect(search).toHaveBeenCalledTimes(1);
+    expect(search.find).toHaveBeenCalledTimes(1);
+    expect(search.end).not.toHaveBeenCalled();
   });
 
   it('steps through results with Find Next and Find Previous, wrapping around, as recorded jumps', async () => {
+    const search = fakeSearch();
+    active = { ...(active as SidebarDocument), interactiveSearch: search };
     await mount();
     await type('moon');
     const targets = () =>
@@ -294,6 +354,7 @@ describe('sidebar search', () => {
     sidebar.stepSearch('previous');
     sidebar.stepSearch('previous');
     expect(targets()).toEqual([1, 1, 3, 1, 3, 1]);
+    expect(search.select.mock.calls).toEqual([[0], [1], [2], [0], [2], [1]]);
   });
 
   it('starts Find Previous from the last result and continues after a clicked result', async () => {

@@ -1,4 +1,4 @@
-import type { ViewMode } from '../lib/document-features';
+import type { PdfSearchMatch, SearchProgress, ViewMode } from '../lib/document-features';
 import type { DocumentAnnotationKind } from './document-queries';
 import type {
   ReaderActionOptions,
@@ -57,6 +57,25 @@ export interface SelectedAnnotation {
   readonly anchor: AnnotationAnchor | null;
 }
 
+/**
+ * The reader's search of one Document, whose hits its pages highlight
+ * (transient rendering state). Result indexes are the highlights' indexes.
+ */
+export interface InteractiveSearch {
+  /** Searches for `text`, replacing any earlier search of the Document. */
+  find(
+    text: string,
+    options: {
+      readonly isCancelled: () => boolean;
+      readonly onProgress?: (progress: SearchProgress) => void;
+    },
+  ): Promise<readonly PdfSearchMatch[]>;
+  /** Makes the result at `index` the current hit. */
+  select(index: number): void;
+  /** Ends the search and removes its highlights. */
+  end(): void;
+}
+
 export interface DocumentRendering {
   getState(): DocumentRenderingState;
   /** The transient annotation tool in use, or null for text selection. */
@@ -74,6 +93,7 @@ export interface DocumentRendering {
   selectedText?(): Promise<string>;
   /** Selects an Annotation already scrolled into view; transient rendering state. */
   revealAnnotation?(annotationId: string): void;
+  readonly interactiveSearch?: InteractiveSearch;
   /** The selected Annotation; null when none is selected or editing is unavailable. */
   selectedAnnotation?(): SelectedAnnotation | null;
   getScrollPosition(): number;

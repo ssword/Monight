@@ -91,6 +91,7 @@ async function run() {
         currentPage: rendering.currentPage,
         filterSettings: PRESETS.slate,
         query: reader.query(filePath),
+        interactiveSearch: workspace.interactiveSearch(filePath),
       };
     },
   });

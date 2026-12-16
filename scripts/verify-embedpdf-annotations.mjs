@@ -104,6 +104,12 @@ export async function verifyAnnotationChrome(browser, origin) {
     await until(async () => (await viewerState(page)).activeTool === null, 'Tool still active');
     assert.equal((await menuItem(page, 'tools.text-selection'))?.checked, true);
     assert.equal(await annotationMenu.isVisible(), true);
+    // Clicking empty page area deselects the note; clicking the note selects it again.
+    const blankPoint = await pagePoint(page, 400, 600);
+    await page.mouse.click(blankPoint.x, blankPoint.y);
+    await annotationMenu.waitFor({ state: 'hidden' });
+    await page.mouse.click(notePoint.x, notePoint.y);
+    await annotationMenu.waitFor({ state: 'visible' });
     await page.click('#file-name');
     await page.keyboard.press('Escape');
 
