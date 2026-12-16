@@ -37,11 +37,17 @@ pub async fn inspect_recovery_draft(
     source_token: String,
 ) -> Result<crate::recovery_drafts::DraftInspection, String> {
     require_main_reader(&window)?;
-    let (path, bytes) = writer.source(&source_token)?;
-    let path = path
+    let source = writer.source(&source_token)?;
+    let path = source
+        .path
         .to_str()
         .ok_or("Recovery Draft source path is invalid")?;
-    drafts.inspect(&recovery_draft_root(&app)?, path, &bytes)
+    drafts.inspect(
+        &recovery_draft_root(&app)?,
+        path,
+        &source.bytes,
+        source.source_version(),
+    )
 }
 
 #[command]
@@ -232,8 +238,8 @@ pub async fn read_pdf_source(
     writer: State<'_, crate::pdf_save::PdfSave>,
     source_token: String,
 ) -> Result<tauri::ipc::Response, String> {
-    let (_, bytes) = writer.source(&source_token)?;
-    Ok(tauri::ipc::Response::new(bytes))
+    let source = writer.source(&source_token)?;
+    Ok(tauri::ipc::Response::new(source.bytes.to_vec()))
 }
 
 /// Open the native Document picker and authorize its selection before returning paths.
@@ -604,9 +610,13 @@ mod tests {
         let token = open_pdf_source_at(path, &document_intake, &writer)
             .expect("an authorized PDF should open");
 
-        let (source_path, bytes) = writer.source(&token).expect("the source should stay open");
-        assert_eq!(source_path, fixture.canonicalize().unwrap());
-        assert_eq!(bytes, expected);
+        let source = writer.source(&token).expect("the source should stay open");
+        assert_eq!(source.path, fixture.canonicalize().unwrap());
+        assert_eq!(*source.bytes, expected);
+        assert_eq!(
+            source.source_version(),
+            crate::recovery_drafts::version(&expected)
+        );
         writer.release_source(&token);
         assert!(writer.source(&token).is_err());
     }
@@ -753,8 +763,8 @@ pub async fn inspect_pdf_editing(
     writer: State<'_, crate::pdf_save::PdfSave>,
     source_token: String,
 ) -> Result<Option<String>, String> {
-    let (_, bytes) = writer.source(&source_token)?;
-    Ok(crate::pdf_save::editing_status(&bytes))
+    let source = writer.source(&source_token)?;
+    Ok(crate::pdf_save::editing_status(&source.bytes))
 }
 
 #[command]
