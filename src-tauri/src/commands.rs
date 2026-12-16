@@ -33,11 +33,20 @@ pub fn inspect_recovery_draft(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    document_path: String,
-    source_bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<crate::recovery_drafts::DraftInspection, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        document_path: String,
+    }
     require_main_reader(&window)?;
-    drafts.inspect(&recovery_draft_root(&app)?, &document_path, &source_bytes)
+    let (args, source_bytes) = crate::byte_command::parse::<Args>(&request)?;
+    drafts.inspect(
+        &recovery_draft_root(&app)?,
+        &args.document_path,
+        source_bytes,
+    )
 }
 
 #[command]
@@ -718,8 +727,9 @@ mod tests {
 }
 
 #[command]
-pub fn inspect_pdf_editing(bytes: Vec<u8>) -> Option<String> {
-    crate::pdf_save::editing_status(&bytes)
+pub fn inspect_pdf_editing(request: tauri::ipc::Request<'_>) -> Result<Option<String>, String> {
+    let (_, bytes) = crate::byte_command::parse::<serde::de::IgnoredAny>(&request)?;
+    Ok(crate::pdf_save::editing_status(bytes))
 }
 
 #[command]
@@ -781,15 +791,19 @@ pub fn capture_pdf_source(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
     document_intake: State<'_, DocumentIntake>,
-    path: String,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        path: String,
+    }
     if window.label() != "main" {
         return Err("Only the main reader can save PDFs".into());
     }
+    let (Args { path }, bytes) = crate::byte_command::parse(&request)?;
     // Intake authorization is required independently of the bytes supplied by the renderer.
     document_intake.read(path.clone())?;
-    writer.capture_source(std::path::Path::new(&path), &bytes)
+    writer.capture_source(std::path::Path::new(&path), bytes)
 }
 
 #[command]

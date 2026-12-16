@@ -1,3 +1,20 @@
+import { invoke } from '@tauri-apps/api/core';
+
+/**
+ * Sends PDF bytes to a native byte command as the raw request body. A JSON number array
+ * costs seconds per call for a large PDF. The other arguments travel percent-encoded in a
+ * header, because header values must be ASCII and Document paths need not be.
+ */
+export function invokeWithBytes<T>(
+  command: string,
+  bytes: Uint8Array,
+  args: Record<string, unknown> = {},
+): Promise<T> {
+  return invoke<T>(command, bytes, {
+    headers: { 'Monight-Args': encodeURIComponent(JSON.stringify(args)) },
+  });
+}
+
 /**
  * Copies a Tauri binary command response into bytes owned by the caller. Packaged
  * IPC may deliver an ArrayBuffer from another realm, a typed view, or the numeric

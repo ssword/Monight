@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { RecoveryDraftAdapter, RecoveryDraftInspection } from '../reader/recovery-drafts';
-import { bytesFromNativeResponse } from './native-bytes';
+import { bytesFromNativeResponse, invokeWithBytes } from './native-bytes';
 
 interface NativeDraftMetadata {
   readonly documentPath: string;
@@ -23,10 +23,11 @@ const asBytes = (response: unknown): Uint8Array =>
 
 export const nativeRecoveryDraftAdapter: RecoveryDraftAdapter = {
   async inspect(documentPath, sourceBytes): Promise<RecoveryDraftInspection> {
-    const inspection = await invoke<NativeDraftInspection>('inspect_recovery_draft', {
-      documentPath,
-      sourceBytes: Array.from(sourceBytes),
-    });
+    const inspection = await invokeWithBytes<NativeDraftInspection>(
+      'inspect_recovery_draft',
+      sourceBytes,
+      { documentPath },
+    );
     if (inspection.status !== 'available') return inspection;
     const response = await invoke('read_recovery_draft', {
       documentPath,

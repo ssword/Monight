@@ -4,6 +4,11 @@ import { nativeRecoveryDraftAdapter } from '../app/recovery-draft-adapter';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
+const byteCommandArgs = (options: unknown): unknown =>
+  JSON.parse(
+    decodeURIComponent((options as { headers: Record<string, string> }).headers['Monight-Args']),
+  );
+
 describe('native Recovery Draft adapter', () => {
   beforeEach(() => vi.mocked(invoke).mockReset());
 
@@ -32,14 +37,11 @@ describe('native Recovery Draft adapter', () => {
         bytes: new Uint8Array([7, 8]),
       },
     });
-    expect(vi.mocked(invoke).mock.calls).toEqual([
-      [
-        'inspect_recovery_draft',
-        {
-          documentPath: '/docs/report.pdf',
-          sourceBytes: [1, 2],
-        },
-      ],
+    const [inspectCall, ...laterCalls] = vi.mocked(invoke).mock.calls;
+    expect(inspectCall?.[0]).toBe('inspect_recovery_draft');
+    expect(inspectCall?.[1]).toEqual(new Uint8Array([1, 2]));
+    expect(byteCommandArgs(inspectCall?.[2])).toEqual({ documentPath: '/docs/report.pdf' });
+    expect(laterCalls).toEqual([
       [
         'read_recovery_draft',
         {

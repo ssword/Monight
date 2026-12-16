@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 use tauri_plugin_store::StoreExt;
 
+mod byte_command;
 mod commands;
 mod document_intake;
 #[cfg(test)]

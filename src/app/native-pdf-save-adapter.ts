@@ -1,9 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { NativePdfSaveAdapter, PdfSaveDestination } from '../reader/native-pdf-editing';
-import { bytesFromNativeResponse } from './native-bytes';
+import { bytesFromNativeResponse, invokeWithBytes } from './native-bytes';
 
 export const inspectNativePdfEditing = (bytes: Uint8Array): Promise<string | null> =>
-  invoke('inspect_pdf_editing', { bytes: Array.from(bytes) });
+  invokeWithBytes('inspect_pdf_editing', bytes);
 
 export const nativePdfSaveAdapter: NativePdfSaveAdapter = {
   async prepareBytes(bytes) {
@@ -13,7 +13,7 @@ export const nativePdfSaveAdapter: NativePdfSaveAdapter = {
     );
   },
   captureSource: (filePath, bytes) =>
-    invoke('capture_pdf_source', { path: filePath, bytes: Array.from(bytes) }),
+    invokeWithBytes('capture_pdf_source', bytes, { path: filePath }),
   releaseSource: (token) => invoke('release_pdf_source', { token }),
   async readSource(filePath) {
     return bytesFromNativeResponse(
