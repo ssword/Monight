@@ -1,9 +1,12 @@
 // The sidebar's search takeover view: results for the toolbar Search field,
 // grouped by page with surrounding context. It is transient presentation, never
-// a persisted sidebar mode. Activating a result is a Reader Action
-// (`activateDocumentTarget`), so Navigation History can record the jump.
+// a persisted sidebar mode. The results are the Document's interactive search,
+// which the pages highlight. Activating a result makes it the current hit and is
+// a Reader Action (`activateDocumentTarget`), so Navigation History can record
+// the jump.
 
 import type { PdfSearchMatch } from '../lib/document-features';
+import type { InteractiveSearch } from '../reader/document-rendering';
 import type { DispatchReaderAction } from '../reader/reader-actions';
 import type { SidebarDocument, StepDirection } from './reader-sidebar';
 
@@ -45,7 +48,7 @@ export function createSearchResultsView(
   list.setAttribute('aria-label', 'Search results');
   element.append(status, list);
 
-  let shown: { filePath: string; generation: number | undefined; text: string } | null = null;
+  let shown: { filePath: string; search: InteractiveSearch; text: string } | null = null;
   let token = 0;
   let matches: readonly PdfSearchMatch[] = [];
   /** The result last visited by a click or step; the next step starts from it. */
@@ -55,6 +58,7 @@ export function createSearchResultsView(
     const match = matches[index];
     if (!shown || !match) return;
     current = index;
+    shown.search.select(index);
     for (const button of list.querySelectorAll<HTMLElement>('.search-result')) {
       if (Number(button.dataset.match) === index) button.setAttribute('aria-current', 'true');
       else button.removeAttribute('aria-current');
@@ -113,6 +117,7 @@ export function createSearchResultsView(
 
   const clear = () => {
     token += 1;
+    shown?.search.end();
     shown = null;
     matches = [];
     current = null;
@@ -123,16 +128,16 @@ export function createSearchResultsView(
   return {
     element,
     show(sidebarDocument, text) {
-      const query = sidebarDocument?.query ?? null;
-      if (!sidebarDocument || !query || !text.trim()) {
+      const search = sidebarDocument?.interactiveSearch ?? null;
+      if (!sidebarDocument || !search || !text.trim()) {
         clear();
         return;
       }
-      const next = { filePath: sidebarDocument.filePath, generation: query.generation, text };
+      const next = { filePath: sidebarDocument.filePath, search, text };
       if (
         shown &&
         shown.filePath === next.filePath &&
-        shown.generation === next.generation &&
+        shown.search === next.search &&
         shown.text === next.text
       ) {
         return;
@@ -142,8 +147,8 @@ export function createSearchResultsView(
       const searchToken = token;
       const isCancelled = () => searchToken !== token;
       render(text, [], false);
-      void query
-        .search(text, {
+      void search
+        .find(text, {
           isCancelled,
           onProgress: (progress) => {
             if (!isCancelled()) render(text, progress.matches, false);

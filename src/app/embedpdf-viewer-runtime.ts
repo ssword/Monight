@@ -9,6 +9,8 @@ import EmbedPDF, {
   type Rotation,
   type ScrollCapability,
   ScrollStrategy,
+  type SearchCapability,
+  type SearchScope,
   type SelectionCapability,
   type SpreadCapability,
   SpreadMode,
@@ -32,7 +34,11 @@ import type {
   ResolvedDocumentLinkTarget,
 } from '../reader/document-content';
 import type { DocumentAnnotationSnapshot } from '../reader/document-queries';
-import type { AnnotationToolDefaults, SelectedAnnotation } from '../reader/document-rendering';
+import type {
+  AnnotationToolDefaults,
+  InteractiveSearch,
+  SelectedAnnotation,
+} from '../reader/document-rendering';
 import type { AnnotationDisplayName, NativePdfEditing } from '../reader/native-pdf-editing';
 import type {
   ReadingPosition,
@@ -41,6 +47,7 @@ import type {
   ZoomIntent,
   ZoomPresentationOptions,
 } from '../reader/reader-actions';
+import { colorMatricesForFilterCSS } from '../scripts/filters';
 import type { ActualSizeDisplay, DocumentSurfaceCallbacks } from './document-workspace';
 import { createEmbedPdfNativeAnnotationEditing } from './embedpdf-native-annotation-editing';
 import {
@@ -132,6 +139,8 @@ export interface EmbedPdfViewerRuntime {
     query: string,
     options: { isCancelled: () => boolean; onProgress?: (progress: SearchProgress) => void },
   ): Promise<readonly PdfSearchMatch[]>;
+  /** The search plugin's session for the Document, which its pages highlight. */
+  readonly interactiveSearch: InteractiveSearch;
   outline(options: { isCancelled: () => boolean }): Promise<readonly PdfOutlineItem[]>;
   metadata(options: { isCancelled: () => boolean }): Promise<DocumentContentMetadata | null>;
   resolveLinkTarget(
@@ -147,6 +156,9 @@ export interface EmbedPdfViewerRuntime {
   selectedAnnotation(): SelectedAnnotation | null;
   destroy(): Promise<void>;
 }
+
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const PAGE_FILTER_ID = 'monight-page-filter';
 
 const requireCapability = <T>(registry: PluginRegistry, pluginId: string): T => {
   const capability = registry.getPlugin(pluginId)?.provides?.() as T | undefined;
@@ -307,6 +319,9 @@ export async function createEmbedPdfViewerRuntime({
   const spreadScope = spread.forDocument(documentId);
   const thumbnailScope = thumbnails.forDocument(documentId);
   const zoomScope = zoom.forDocument(documentId);
+  const searchScope = requireCapability<SearchCapability>(registry, 'search').forDocument(
+    documentId,
+  );
   const store = registry.getStore();
   const historyScope = requireCapability<HistoryCapability>(registry, 'history').forDocument(
     documentId,
@@ -445,7 +460,15 @@ export async function createEmbedPdfViewerRuntime({
   });
   const readingStyle = document.createElement('style');
   readingStyle.textContent = embedPdfReadingFilterStyle();
-  shadowRoot.append(readingStyle);
+  const pageFilterSvg = document.createElementNS(SVG_NAMESPACE, 'svg');
+  pageFilterSvg.setAttribute('width', '0');
+  pageFilterSvg.setAttribute('height', '0');
+  pageFilterSvg.style.position = 'absolute';
+  const pageFilter = document.createElementNS(SVG_NAMESPACE, 'filter');
+  pageFilter.id = PAGE_FILTER_ID;
+  pageFilter.setAttribute('color-interpolation-filters', 'sRGB');
+  pageFilterSvg.append(pageFilter);
+  shadowRoot.append(readingStyle, pageFilterSvg);
   shadowRoot.addEventListener('pointerdown', interceptEmbedPdfLink, { capture: true });
   shadowRoot.addEventListener('click', interceptEmbedPdfLink, { capture: true });
   unsubscribers.push(
@@ -745,6 +768,44 @@ export async function createEmbedPdfViewerRuntime({
     );
   };
 
+  const searchMatches = async (
+    task: ReturnType<SearchScope['searchAllPages']>,
+    options: { isCancelled: () => boolean; onProgress?: (progress: SearchProgress) => void },
+  ): Promise<readonly PdfSearchMatch[]> => {
+    const progressMatches: PdfSearchMatch[] = [];
+    const pageOccurrences = new Map<number, number>();
+    task.onProgress(({ page, results }) => {
+      if (options.isCancelled()) return;
+      const pageMatches = results.map((result) => {
+        const pageNumber = page + 1;
+        const pageOccurrence = pageOccurrences.get(pageNumber) ?? 0;
+        pageOccurrences.set(pageNumber, pageOccurrence + 1);
+        return createSearchMatch(result, pageNumber, pageOccurrence, currentDocument().pages[page]);
+      });
+      progressMatches.push(...pageMatches);
+      options.onProgress?.({
+        pageNumber: page + 1,
+        totalPages: currentDocument().pageCount,
+        pageMatches: pageMatches.map((match) => ({ ...match })),
+        matches: progressMatches.map((match) => ({ ...match })),
+      });
+    });
+    const result = await task.toPromise();
+    if (options.isCancelled()) return [];
+    const occurrences = new Map<number, number>();
+    return result.results.map((match) => {
+      const pageNumber = match.pageIndex + 1;
+      const pageOccurrence = occurrences.get(pageNumber) ?? 0;
+      occurrences.set(pageNumber, pageOccurrence + 1);
+      return createSearchMatch(
+        match,
+        pageNumber,
+        pageOccurrence,
+        currentDocument().pages[match.pageIndex],
+      );
+    });
+  };
+
   return {
     editing,
     preparePrintDocument: () =>
@@ -886,6 +947,18 @@ export async function createEmbedPdfViewerRuntime({
     },
     applyFilter(filterCss) {
       container.style.setProperty('--monight-reading-filter', filterCss);
+      const matrices = colorMatricesForFilterCSS(filterCss);
+      pageFilter.replaceChildren(
+        ...(matrices ?? []).map((matrix) => {
+          const step = document.createElementNS(SVG_NAMESPACE, 'feColorMatrix');
+          step.setAttribute('values', matrix.join(' '));
+          return step;
+        }),
+      );
+      container.style.setProperty(
+        '--monight-page-filter',
+        matrices === null ? filterCss : matrices.length === 0 ? 'none' : `url(#${PAGE_FILTER_ID})`,
+      );
     },
     setVisible(visible) {
       const becameVisible = visible && target.dataset.visible !== 'true';
@@ -897,44 +970,19 @@ export async function createEmbedPdfViewerRuntime({
       if (options.isCancelled() || !query.trim()) return [];
       // Document Queries must not activate search, select a result, or cancel the
       // reader's interactive search. The engine query has no viewer state effects.
-      const task = engine.searchAllPages(currentDocument(), query);
-      const progressMatches: PdfSearchMatch[] = [];
-      const pageOccurrences = new Map<number, number>();
-      task.onProgress(({ page, results }) => {
-        if (options.isCancelled()) return;
-        const pageMatches = results.map((result) => {
-          const pageNumber = page + 1;
-          const pageOccurrence = pageOccurrences.get(pageNumber) ?? 0;
-          pageOccurrences.set(pageNumber, pageOccurrence + 1);
-          return createSearchMatch(
-            result,
-            pageNumber,
-            pageOccurrence,
-            currentDocument().pages[page],
-          );
-        });
-        progressMatches.push(...pageMatches);
-        options.onProgress?.({
-          pageNumber: page + 1,
-          totalPages: currentDocument().pageCount,
-          pageMatches: pageMatches.map((match) => ({ ...match })),
-          matches: progressMatches.map((match) => ({ ...match })),
-        });
-      });
-      const result = await task.toPromise();
-      if (options.isCancelled()) return [];
-      const occurrences = new Map<number, number>();
-      return result.results.map((match) => {
-        const pageNumber = match.pageIndex + 1;
-        const pageOccurrence = occurrences.get(pageNumber) ?? 0;
-        occurrences.set(pageNumber, pageOccurrence + 1);
-        return createSearchMatch(
-          match,
-          pageNumber,
-          pageOccurrence,
-          currentDocument().pages[match.pageIndex],
-        );
-      });
+      return searchMatches(engine.searchAllPages(currentDocument(), query), options);
+    },
+    interactiveSearch: {
+      async find(text, options) {
+        if (options.isCancelled() || !text.trim()) return [];
+        return searchMatches(searchScope.searchAllPages(text), options);
+      },
+      select(index) {
+        searchScope.goToResult(index);
+      },
+      end() {
+        searchScope.stopSearch();
+      },
     },
     async outline(options) {
       if (options.isCancelled()) return [];

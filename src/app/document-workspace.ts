@@ -10,6 +10,7 @@ import type {
   AnnotationToolDefaults,
   DocumentRendering,
   DocumentViewTransform,
+  InteractiveSearch,
   SelectedAnnotation,
 } from '../reader/document-rendering';
 import type { AnnotationDisplayName } from '../reader/native-pdf-editing';
@@ -130,6 +131,8 @@ export interface DocumentWorkspace {
   markupSelection(toolId: string, defaults: AnnotationToolDefaults): boolean;
   /** Selects an Annotation on its Document's rendering surface. */
   revealAnnotation(filePath: string, annotationId: string): void;
+  /** The Document's interactive search; null when it is not presented or has none. */
+  interactiveSearch(filePath: string): InteractiveSearch | null;
   /**
    * The active Document's selected Annotation, with the Document it belongs to;
    * null when none or editing is unavailable.
@@ -918,6 +921,9 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
     },
     revealAnnotation(filePath, annotationId) {
       presented.get(filePath)?.rendering.revealAnnotation?.(annotationId);
+    },
+    interactiveSearch(filePath) {
+      return presented.get(filePath)?.rendering.interactiveSearch ?? null;
     },
     selectedAnnotation() {
       const active = activeDocument();
