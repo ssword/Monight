@@ -14,9 +14,8 @@ describe('desktop PDF printing', () => {
     await createTauriPrintAdapter({ nativeMacOS: () => true, invokeCommand, fallback }).print(
       request,
     );
-    expect(invokeCommand).toHaveBeenCalledExactlyOnceWith('print_pdf', {
+    expect(invokeCommand).toHaveBeenCalledExactlyOnceWith('print_pdf', request.bytes, {
       title: request.title,
-      bytes: Array.from(request.bytes),
     });
     expect(fallback.print).not.toHaveBeenCalled();
     expect(request.bytes).toEqual(new Uint8Array([37, 80, 68, 70]));

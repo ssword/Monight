@@ -17,8 +17,7 @@ pub struct DraftMetadata {
     pub edited_revision: u64,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct RecoveryDraftInput {
     pub document_path: String,
     pub source_version: String,
@@ -26,8 +25,7 @@ pub struct RecoveryDraftInput {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct RecoveryDraftReconciliation {
     pub previous_document_path: String,
     pub document_path: String,
@@ -35,8 +33,7 @@ pub struct RecoveryDraftReconciliation {
     pub source_bytes: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct RecoveryDraftRepair {
     pub document_path: String,
     pub source_bytes: Vec<u8>,

@@ -63,13 +63,12 @@ describe('native Recovery Draft adapter', () => {
       bytes: new Uint8Array([3, 4]),
     });
 
-    expect(invoke).toHaveBeenCalledWith('write_recovery_draft', {
-      draft: {
-        documentPath: '/docs/report.pdf',
-        sourceVersion: 'source-v1',
-        editedRevision: 4,
-        bytes: [3, 4],
-      },
+    const [[command, body, options]] = vi.mocked(invoke).mock.calls;
+    expect([command, body]).toEqual(['write_recovery_draft', new Uint8Array([3, 4])]);
+    expect(byteCommandArgs(options)).toEqual({
+      documentPath: '/docs/report.pdf',
+      sourceVersion: 'source-v1',
+      editedRevision: 4,
     });
   });
 
@@ -79,19 +78,21 @@ describe('native Recovery Draft adapter', () => {
     await expect(
       nativeRecoveryDraftAdapter.repairAfterWrite?.({
         documentPath: '/docs/report.pdf',
-        sourceBytes: new Uint8Array([1]),
+        sourceBytes: new Uint8Array([1, 2]),
         editedRevision: 5,
-        draftBytes: new Uint8Array([2]),
+        draftBytes: new Uint8Array([3]),
       }),
     ).resolves.toEqual({ sourceVersion: 'source-v2' });
 
-    expect(invoke).toHaveBeenCalledWith('repair_recovery_draft_after_write', {
-      repair: {
-        documentPath: '/docs/report.pdf',
-        sourceBytes: [1],
-        editedRevision: 5,
-        draftBytes: [2],
-      },
+    const [[command, body, options]] = vi.mocked(invoke).mock.calls;
+    expect([command, body]).toEqual([
+      'repair_recovery_draft_after_write',
+      new Uint8Array([1, 2, 3]),
+    ]);
+    expect(byteCommandArgs(options)).toEqual({
+      documentPath: '/docs/report.pdf',
+      editedRevision: 5,
+      sourceLength: 2,
     });
   });
 });
