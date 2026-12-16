@@ -45,7 +45,7 @@ pub fn inspect_recovery_draft(
     drafts.inspect(
         &recovery_draft_root(&app)?,
         &args.document_path,
-        source_bytes,
+        &source_bytes,
     )
 }
 
@@ -776,7 +776,7 @@ mod tests {
 #[command]
 pub fn inspect_pdf_editing(request: tauri::ipc::Request<'_>) -> Result<Option<String>, String> {
     let (_, bytes) = crate::byte_command::parse::<serde::de::IgnoredAny>(&request)?;
-    Ok(crate::pdf_save::editing_status(bytes))
+    Ok(crate::pdf_save::editing_status(&bytes))
 }
 
 #[command]
@@ -833,7 +833,7 @@ pub fn write_pdf_destination(
         return Err("Only the main reader can save PDFs".into());
     }
     let (args, bytes) = crate::byte_command::parse::<Args>(&request)?;
-    let (path, reopened) = writer.write_destination(&args.token, &args.source_token, bytes)?;
+    let (path, reopened) = writer.write_destination(&args.token, &args.source_token, &bytes)?;
     document_intake.authorize([path]);
     Ok(tauri::ipc::Response::new(reopened))
 }
@@ -855,7 +855,7 @@ pub fn capture_pdf_source(
     let (Args { path }, bytes) = crate::byte_command::parse(&request)?;
     // Intake authorization is required independently of the bytes supplied by the renderer.
     document_intake.read(path.clone())?;
-    writer.capture_source(std::path::Path::new(&path), bytes)
+    writer.capture_source(std::path::Path::new(&path), &bytes)
 }
 
 #[command]
@@ -886,7 +886,7 @@ pub fn write_original_pdf(
     }
     let (Args { token }, bytes) = crate::byte_command::parse(&request)?;
     Ok(tauri::ipc::Response::new(
-        writer.write_original(&token, bytes)?,
+        writer.write_original(&token, &bytes)?,
     ))
 }
 
@@ -998,5 +998,5 @@ pub fn prepare_pdf_save(
 ) -> Result<tauri::ipc::Response, String> {
     require_main_reader(&window)?;
     let (_, bytes) = crate::byte_command::parse::<serde::de::IgnoredAny>(&request)?;
-    crate::pdf_save::prepare_save(bytes).map(tauri::ipc::Response::new)
+    crate::pdf_save::prepare_save(&bytes).map(tauri::ipc::Response::new)
 }

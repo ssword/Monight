@@ -1,8 +1,12 @@
 //! A byte command receives a PDF from the webview as its raw request body, so the bytes
 //! never pass through JSON. Its other arguments arrive as percent-encoded JSON in the
 //! `Monight-Args` header, because header values must be ASCII and Document paths need not be.
+//! When Tauri falls back from its custom protocol to `postMessage`, the body arrives as a
+//! JSON number array instead, which is slow but still correct.
 
-use serde::de::DeserializeOwned;
+use std::borrow::Cow;
+
+use serde::{de::DeserializeOwned, Deserialize};
 use tauri::http::HeaderMap;
 use tauri::ipc::{InvokeBody, Request};
 
@@ -10,16 +14,20 @@ const ARGS_HEADER: &str = "monight-args";
 
 pub(crate) fn parse<'a, T: DeserializeOwned>(
     request: &'a Request<'_>,
-) -> Result<(T, &'a [u8]), String> {
+) -> Result<(T, Cow<'a, [u8]>), String> {
     parse_parts(request.body(), request.headers())
 }
 
 fn parse_parts<'a, T: DeserializeOwned>(
     body: &'a InvokeBody,
     headers: &HeaderMap,
-) -> Result<(T, &'a [u8]), String> {
-    let InvokeBody::Raw(bytes) = body else {
-        return Err("Expected PDF bytes as the request body".into());
+) -> Result<(T, Cow<'a, [u8]>), String> {
+    let bytes = match body {
+        InvokeBody::Raw(bytes) => Cow::Borrowed(bytes.as_slice()),
+        InvokeBody::Json(value) => Cow::Owned(
+            Vec::<u8>::deserialize(value)
+                .map_err(|_| "Expected PDF bytes as the request body".to_string())?,
+        ),
     };
     let encoded = headers
         .get(ARGS_HEADER)
@@ -63,11 +71,20 @@ mod tests {
                 path: "/文档/规则.pdf".into()
             }
         );
-        assert_eq!(bytes, b"%PDF-1.7");
+        assert_eq!(&*bytes, b"%PDF-1.7");
     }
 
     #[test]
-    fn rejects_bytes_sent_as_json() {
+    fn accepts_the_number_array_that_the_post_message_fallback_sends() {
+        let body = InvokeBody::Json(serde_json::json!([37, 80, 68, 70]));
+
+        let (_, bytes) = parse_parts::<serde_json::Value>(&body, &headers("%7B%7D")).unwrap();
+
+        assert_eq!(&*bytes, b"%PDF");
+    }
+
+    #[test]
+    fn rejects_a_json_body_that_is_not_bytes() {
         let body = InvokeBody::Json(serde_json::json!({ "bytes": [37, 80] }));
 
         let error = parse_parts::<serde_json::Value>(&body, &headers("%7B%7D")).unwrap_err();
