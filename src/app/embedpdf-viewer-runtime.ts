@@ -47,6 +47,7 @@ import type {
   ZoomIntent,
   ZoomPresentationOptions,
 } from '../reader/reader-actions';
+import { colorMatricesForFilterCSS } from '../scripts/filters';
 import type { ActualSizeDisplay, DocumentSurfaceCallbacks } from './document-workspace';
 import { createEmbedPdfNativeAnnotationEditing } from './embedpdf-native-annotation-editing';
 import {
@@ -155,6 +156,9 @@ export interface EmbedPdfViewerRuntime {
   selectedAnnotation(): SelectedAnnotation | null;
   destroy(): Promise<void>;
 }
+
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const PAGE_FILTER_ID = 'monight-page-filter';
 
 const requireCapability = <T>(registry: PluginRegistry, pluginId: string): T => {
   const capability = registry.getPlugin(pluginId)?.provides?.() as T | undefined;
@@ -456,7 +460,15 @@ export async function createEmbedPdfViewerRuntime({
   });
   const readingStyle = document.createElement('style');
   readingStyle.textContent = embedPdfReadingFilterStyle();
-  shadowRoot.append(readingStyle);
+  const pageFilterSvg = document.createElementNS(SVG_NAMESPACE, 'svg');
+  pageFilterSvg.setAttribute('width', '0');
+  pageFilterSvg.setAttribute('height', '0');
+  pageFilterSvg.style.position = 'absolute';
+  const pageFilter = document.createElementNS(SVG_NAMESPACE, 'filter');
+  pageFilter.id = PAGE_FILTER_ID;
+  pageFilter.setAttribute('color-interpolation-filters', 'sRGB');
+  pageFilterSvg.append(pageFilter);
+  shadowRoot.append(readingStyle, pageFilterSvg);
   shadowRoot.addEventListener('pointerdown', interceptEmbedPdfLink, { capture: true });
   shadowRoot.addEventListener('click', interceptEmbedPdfLink, { capture: true });
   unsubscribers.push(
@@ -935,6 +947,18 @@ export async function createEmbedPdfViewerRuntime({
     },
     applyFilter(filterCss) {
       container.style.setProperty('--monight-reading-filter', filterCss);
+      const matrices = colorMatricesForFilterCSS(filterCss);
+      pageFilter.replaceChildren(
+        ...(matrices ?? []).map((matrix) => {
+          const step = document.createElementNS(SVG_NAMESPACE, 'feColorMatrix');
+          step.setAttribute('values', matrix.join(' '));
+          return step;
+        }),
+      );
+      container.style.setProperty(
+        '--monight-page-filter',
+        matrices === null ? filterCss : matrices.length === 0 ? 'none' : `url(#${PAGE_FILTER_ID})`,
+      );
     },
     setVisible(visible) {
       const becameVisible = visible && target.dataset.visible !== 'true';

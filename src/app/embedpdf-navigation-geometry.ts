@@ -197,12 +197,10 @@ export function embedPdfReadingFilterStyle(): string {
     /* Each page's layers except the search layer, whose hit boxes are scaled 1.02. */
     ${EMBEDPDF_VIEWPORT_SELECTOR} [style*="touch-action: none"]:has(> img)
       > :not(:has(> [style*="scale(1.02)"])) {
-      filter: var(--monight-reading-filter, none);
-      /* A filtered layer contains its positioned content, so it takes the page's box. It is
-         composited so that the Zoom Animation does not refilter it every frame. */
+      filter: var(--monight-page-filter, none);
+      /* A filtered layer contains its positioned content, so it takes the page's box. */
       position: absolute;
       inset: 0;
-      will-change: transform;
     }
     /* Only a layer's content takes pointer events, so empty page area still targets the page. */
     ${EMBEDPDF_VIEWPORT_SELECTOR} [style*="touch-action: none"]:has(> img)

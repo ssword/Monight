@@ -86,7 +86,7 @@ export async function verifyReadingSession(browser, origin) {
     };
   });
   assert.equal(filters.page.length, 1, 'A preset must filter the reading surface exactly once');
-  assert.match(filters.page[0], /invert\(0.95\)/);
+  assert.match(filters.page[0], /#monight-page-filter/);
   assert.deepEqual(filters.chrome, [], 'A preset must not filter the reader chrome');
   await page.evaluate(async () => {
     await window.readingSmoke.reader.dispatch({
