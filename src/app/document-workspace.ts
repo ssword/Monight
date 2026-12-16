@@ -57,6 +57,8 @@ export interface DocumentSurfaceFactoryRequest {
   readonly filePath: string;
   readonly title: string;
   readonly bytes: Uint8Array;
+  /** The native read of `bytes`, when the native side produced them. */
+  readonly sourceToken?: string;
   readonly callbacks: DocumentSurfaceCallbacks;
   readonly signal?: AbortSignal;
 }
@@ -228,7 +230,7 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
     if (!adapter) return { status: 'unavailable', bytes: request.bytes };
     let inspection: RecoveryDraftInspection;
     try {
-      inspection = await adapter.inspect(request.filePath, request.bytes);
+      inspection = await adapter.inspect(request.filePath, request.sourceToken);
     } catch (error) {
       if (request.signal?.aborted) throw interruptionError();
       options.reportError?.(
@@ -269,14 +271,16 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
     }
     throw new Error('Recovery Draft decision cancelled');
   };
+  // Takes over `request.sourceToken`. Bytes without a native read, such as a just-written
+  // Save As destination, are captured once so every check can name them by token.
   const createSurface: DocumentSurfaceFactory = async (request) => {
-    const prepared = await prepareRecoveryDraft(request);
-    const saveSource = await options.pdfSaveAdapter?.captureSource?.(
-      request.filePath,
-      request.bytes,
-    );
+    const saveSource =
+      request.sourceToken ??
+      (await options.pdfSaveAdapter?.captureSource?.(request.filePath, request.bytes));
+    const sourced = saveSource ? { ...request, sourceToken: saveSource } : request;
     try {
-      const surface = await baseCreateSurface({ ...request, bytes: prepared.bytes });
+      const prepared = await prepareRecoveryDraft(sourced);
+      const surface = await baseCreateSurface({ ...sourced, bytes: prepared.bytes });
       if (prepared.status !== 'unavailable') {
         surface.runtime.recovery = { sourceVersion: prepared.sourceVersion };
       }
@@ -605,13 +609,17 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
       const previous = presented.get(documentState.filePath);
       const read = options.pdfSaveAdapter?.readSource;
       if (!previous || !read) throw new Error('Document reload is unavailable');
-      const bytes = await read(documentState.filePath);
-      if (actionOptions.isCancelled?.()) throw interruptionError();
+      const { bytes, sourceToken } = await read(documentState.filePath);
+      if (actionOptions.isCancelled?.()) {
+        if (sourceToken) await options.pdfSaveAdapter?.releaseSource?.(sourceToken);
+        throw interruptionError();
+      }
       const identity = { filePath: documentState.filePath, title: documentState.title };
       const id = crypto.randomUUID();
       const surface = await createSurface({
         ...identity,
         bytes,
+        ...(sourceToken ? { sourceToken } : {}),
         callbacks: createCallbacks(identity, id),
       });
       try {
@@ -733,7 +741,7 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
       await notifyDocumentOpened(filePath, documentState.title);
     },
     async open(request: DocumentRuntimeOpenRequest) {
-      const { document, bytes, initialPage, restoredDocument, signal } = request;
+      const { document, bytes, sourceToken, initialPage, restoredDocument, signal } = request;
       const identity = { filePath: document.canonicalPath, title: document.title };
       const surfaceId = crypto.randomUUID();
       const callbacks = createCallbacks(identity, surfaceId);
@@ -741,6 +749,7 @@ export function createDocumentWorkspace(options: DocumentWorkspaceOptions): Docu
         filePath: document.canonicalPath,
         title: document.title,
         bytes,
+        ...(sourceToken ? { sourceToken } : {}),
         callbacks,
         ...(signal ? { signal } : {}),
       });

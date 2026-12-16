@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDocumentIntake, createDocumentIntakeCoordinator } from '../reader/document-intake';
-import { createInMemoryPdfSource } from '../reader/pdf-source';
+import { createInMemoryPdfSource, type PdfRead } from '../reader/pdf-source';
 
 describe('Document Intake', () => {
   it('activates an existing canonical Document without rereading bytes', async () => {
     const source = {
       describe: vi.fn(async () => ({ canonicalPath: '/docs/report.pdf', title: 'report.pdf' })),
-      read: vi.fn(async () => new Uint8Array([1, 2, 3])),
+      read: vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]) })),
     };
     const runtime = {
       isOpen: vi.fn(() => true),
@@ -37,7 +37,7 @@ describe('Document Intake', () => {
         if (path.includes('bad')) throw new Error('invalid PDF');
         return { canonicalPath: path, title: path.split('/').pop() ?? path };
       }),
-      read: vi.fn(async () => new Uint8Array([1, 2, 3])),
+      read: vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]) })),
     };
     const runtime = {
       isOpen: vi.fn(() => false),
@@ -60,7 +60,7 @@ describe('Document Intake', () => {
         if (path.endsWith('first.pdf')) throw new Error('missing');
         return { canonicalPath: path, title: 'second.pdf' };
       }),
-      read: vi.fn(async () => new Uint8Array([1])),
+      read: vi.fn(async () => ({ bytes: new Uint8Array([1]) })),
     };
     const runtime = {
       isOpen: vi.fn(() => false),
@@ -92,7 +92,7 @@ describe('Document Intake', () => {
     const intake = createDocumentIntake({
       source: {
         describe: async (path) => ({ canonicalPath: path, title: path.split('/').pop() ?? path }),
-        read: async () => new Uint8Array([1]),
+        read: async () => ({ bytes: new Uint8Array([1]) }),
       },
       runtime,
     });
@@ -121,7 +121,7 @@ describe('Document Intake', () => {
     const intake = createDocumentIntake({
       source: {
         describe: async (path) => ({ canonicalPath: path, title: 'report.pdf' }),
-        read: async () => new Uint8Array([1]),
+        read: async () => ({ bytes: new Uint8Array([1]) }),
       },
       runtime,
     });
@@ -149,7 +149,7 @@ describe('Document Intake', () => {
         },
         read: async () => {
           events.push('read');
-          return new Uint8Array([1]);
+          return { bytes: new Uint8Array([1]) };
         },
       },
       runtime: {
@@ -179,7 +179,7 @@ describe('Document Intake', () => {
     const intake = createDocumentIntake({
       source: {
         describe: async () => ({ canonicalPath: '/docs/report.pdf', title: 'report.pdf' }),
-        read: async () => new Uint8Array([1]),
+        read: async () => ({ bytes: new Uint8Array([1]) }),
       },
       runtime: {
         isOpen: () => open,
@@ -236,7 +236,7 @@ describe('Document Intake', () => {
               releaseSecond = resolve;
             });
           }
-          return new Uint8Array([1]);
+          return { bytes: new Uint8Array([1]) };
         },
       },
       runtime: {
@@ -270,7 +270,7 @@ describe('Document Intake', () => {
         await new Promise<void>((resolve) => {
           releaseRead = resolve;
         });
-        return new Uint8Array([1]);
+        return { bytes: new Uint8Array([1]) };
       }),
     };
     const runtime = {
@@ -309,7 +309,7 @@ describe('Document Intake', () => {
     let releaseOpen: (() => void) | undefined;
     const source = {
       describe: vi.fn(async () => ({ canonicalPath: '/docs/report.pdf', title: 'report.pdf' })),
-      read: vi.fn(async () => new Uint8Array([1])),
+      read: vi.fn(async () => ({ bytes: new Uint8Array([1]) })),
     };
     const runtime = {
       isOpen: vi.fn(() => false),
@@ -377,8 +377,8 @@ describe('Document Intake', () => {
       source: {
         describe: async (path) => ({ canonicalPath: path, title: 'accepted.pdf' }),
         read: async () =>
-          new Promise<Uint8Array>((resolve) => {
-            finishRead = () => resolve(new Uint8Array([1]));
+          new Promise<PdfRead>((resolve) => {
+            finishRead = () => resolve({ bytes: new Uint8Array([1]) });
           }),
       },
       runtime: {
@@ -412,12 +412,43 @@ describe('Document Intake', () => {
     expect(quiesced).toBe(true);
   });
 
+  it('releases a native read that finishes after intake was interrupted', async () => {
+    let finishRead: (() => void) | undefined;
+    const release = vi.fn(async () => undefined);
+    const open = vi.fn(async () => undefined);
+    const intake = createDocumentIntake({
+      source: {
+        describe: async (path) => ({ canonicalPath: path, title: 'late.pdf' }),
+        read: async () =>
+          new Promise<PdfRead>((resolve) => {
+            finishRead = () => resolve({ bytes: new Uint8Array([1]), sourceToken: 'read-1' });
+          }),
+        release,
+      },
+      runtime: {
+        isOpen: () => false,
+        activate: vi.fn(async () => undefined),
+        open,
+        goToPage: vi.fn(async () => undefined),
+      },
+    });
+
+    const operation = intake.begin(['/docs/late.pdf']);
+    await vi.waitFor(() => expect(finishRead).toBeTypeOf('function'));
+    intake.interrupt();
+    finishRead?.();
+    await operation.completion;
+
+    await vi.waitFor(() => expect(release).toHaveBeenCalledExactlyOnceWith('read-1'));
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it('interrupts accepted explicit intake so shutdown can quiesce', async () => {
     let openSignal: AbortSignal | undefined;
     const intake = createDocumentIntake({
       source: {
         describe: async (path) => ({ canonicalPath: path, title: 'stalled.pdf' }),
-        read: async () => new Uint8Array([1]),
+        read: async () => ({ bytes: new Uint8Array([1]) }),
       },
       runtime: {
         isOpen: () => false,

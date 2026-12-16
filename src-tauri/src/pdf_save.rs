@@ -101,14 +101,32 @@ impl PdfSave {
         }
     }
     pub fn capture_source(&self, path: &Path, bytes: &[u8]) -> Result<String, String> {
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let version = FileVersion::read(&path)?;
         if version.bytes != bytes {
             return Err("File conflict: source changed while opening; reload the Document".into());
         }
+        self.register(path, version)
+    }
+    /// Reads a canonical Document path and keeps that read as a source, so the webview can
+    /// refer to its bytes by token instead of sending them back.
+    pub fn open_source(&self, path: &Path) -> Result<String, String> {
+        let version = FileVersion::read(path)?;
+        self.register(path.to_path_buf(), version)
+    }
+    pub fn source(&self, token: &str) -> Result<(PathBuf, Vec<u8>), String> {
+        let state = self.state.lock().map_err(|e| e.to_string())?;
+        let source = state
+            .sources
+            .get(token)
+            .ok_or("Source Document is no longer authorized")?;
+        Ok((source.path.clone(), source.version.bytes.clone()))
+    }
+    fn register(&self, path: PathBuf, version: FileVersion) -> Result<String, String> {
         let token = self.next.fetch_add(1, Ordering::Relaxed).to_string();
-        state
+        self.state
+            .lock()
+            .map_err(|e| e.to_string())?
             .sources
             .insert(token.clone(), Source { path, version });
         Ok(token)

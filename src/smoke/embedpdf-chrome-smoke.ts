@@ -180,10 +180,17 @@ function handleCommand(cmd: string, rawArgs: unknown): unknown {
       if (!files.has(path)) throw new Error(`No such PDF: ${path}`);
       return { canonicalPath: path, title: path.split('/').pop() };
     }
-    case 'read_pdf_file': {
+    case 'open_pdf_source': {
       const path = String(args.path);
+      if (!files.has(path) && !saved.has(path)) throw new Error(`No such PDF: ${path}`);
+      const token = `source-${sources.size + 1}`;
+      sources.set(token, path);
+      return token;
+    }
+    case 'read_pdf_source': {
+      const path = sources.get(String(args.sourceToken)) ?? '';
       const bytes = saved.get(path) ?? files.get(path);
-      if (!bytes) throw new Error(`No such PDF: ${path}`);
+      if (!bytes) throw new Error(`No such PDF source: ${String(args.sourceToken)}`);
       return Array.from(bytes);
     }
     case 'inspect_pdf_editing':

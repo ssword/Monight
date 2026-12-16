@@ -552,7 +552,7 @@ function createReportModules(): {
           if (filePath !== '/docs/report.pdf') throw new Error(`No such PDF: ${filePath}`);
           return { canonicalPath: filePath, title: 'report.pdf' };
         },
-        read: async () => new Uint8Array([1]),
+        read: async () => ({ bytes: new Uint8Array([1]) }),
       },
       createSurface: async () => surface,
     },
@@ -948,7 +948,7 @@ describe('application lifecycle composition', () => {
             if (filePath === '/docs/missing.pdf') throw new Error('missing');
             return { canonicalPath: filePath, title: filePath.split('/').pop() ?? filePath };
           }),
-          read: vi.fn(async () => new Uint8Array([1])),
+          read: vi.fn(async () => ({ bytes: new Uint8Array([1]) })),
         },
         createSurface,
         activeReadingPosition: {
