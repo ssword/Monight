@@ -56,6 +56,7 @@ export interface DocumentSurfaceCallbacks {
 export interface DocumentSurfaceFactoryRequest {
   readonly filePath: string;
   readonly title: string;
+  /** The surface keeps these bytes. Nothing may change them afterwards. */
   readonly bytes: Uint8Array;
   /** The native read of `bytes`, when the native side produced them. */
   readonly sourceToken?: string;

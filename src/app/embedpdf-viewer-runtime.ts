@@ -84,6 +84,7 @@ import {
 } from './zoom-animation';
 
 interface EmbedPdfOpenRequest {
+  /** The viewer keeps these bytes. Nothing may change them afterwards. */
   readonly bytes: Uint8Array;
   readonly title: string;
   readonly filePath: string;
@@ -222,6 +223,12 @@ async function blobToCanvas(blob: Blob, maxWidth?: number): Promise<HTMLCanvasEl
   return canvas;
 }
 
+/** EmbedPDF opens a whole ArrayBuffer, so a view of part of one is copied out. */
+const wholeBuffer = (bytes: Uint8Array): ArrayBuffer =>
+  bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? (bytes.buffer as ArrayBuffer)
+    : bytes.slice().buffer;
+
 const waitForPresentationFrames = async (): Promise<void> => {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -282,7 +289,7 @@ export async function createEmbedPdfViewerRuntime({
   installInkSelectionGeometry(engine);
   const unsubscribers: Array<() => void> = [];
   const documentId = `monight-${crypto.randomUUID()}`;
-  let sourceBytes = new Uint8Array();
+  let sourceBytes: Uint8Array = new Uint8Array();
   let fileName = '';
   let documentObject: ReturnType<DocumentManagerCapability['getDocument']> = null;
   let selectedViewMode: ViewMode = 'single';
@@ -742,7 +749,7 @@ export async function createEmbedPdfViewerRuntime({
   const openDocument = async (password?: string) => {
     const response = await documentManager
       .openDocumentBuffer({
-        buffer: sourceBytes.slice().buffer,
+        buffer: wholeBuffer(sourceBytes),
         name: fileName,
         documentId,
         autoActivate: true,
@@ -817,7 +824,7 @@ export async function createEmbedPdfViewerRuntime({
       }),
     async open(request) {
       if (request.signal?.aborted) throw new Error('Document Intake interrupted');
-      sourceBytes = request.bytes.slice();
+      sourceBytes = request.bytes;
       fileName = request.title;
       try {
         documentObject = await openDocument();
