@@ -38,16 +38,7 @@ pub async fn inspect_recovery_draft(
 ) -> Result<crate::recovery_drafts::DraftInspection, String> {
     require_main_reader(&window)?;
     let source = writer.source(&source_token)?;
-    let path = source
-        .path
-        .to_str()
-        .ok_or("Recovery Draft source path is invalid")?;
-    drafts.inspect(
-        &recovery_draft_root(&app)?,
-        path,
-        &source.bytes,
-        source.source_version(),
-    )
+    drafts.inspect(&recovery_draft_root(&app)?, &source)
 }
 
 #[command]
@@ -764,7 +755,7 @@ pub async fn inspect_pdf_editing(
     source_token: String,
 ) -> Result<Option<String>, String> {
     let source = writer.source(&source_token)?;
-    Ok(crate::pdf_save::editing_status(&source.bytes))
+    Ok(source.editing_status().map(str::to_owned))
 }
 
 #[command]
