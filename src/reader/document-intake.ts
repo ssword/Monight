@@ -1,5 +1,5 @@
 import { awaitAbortableWork } from '../lib/abortable-work';
-import type { DocumentMetadata, PdfSource } from './pdf-source';
+import type { DocumentMetadata, PdfRead, PdfSource } from './pdf-source';
 import type { PersistedReadingSession, ReadingSessionDocument } from './reader-actions';
 import type { DocumentPathReconciliation } from './reading-session';
 
@@ -17,6 +17,8 @@ export interface DocumentRuntimeOperationOptions {
 export interface DocumentRuntimeOpenRequest {
   document: DocumentMetadata;
   bytes: Uint8Array;
+  /** The native read of `bytes`. `open` takes it over and releases it. */
+  sourceToken?: string;
   activate: boolean;
   initialPage?: number;
   notifyOpened?: boolean;
@@ -210,11 +212,16 @@ export function createDocumentIntake({
     }
     return interruption;
   };
-  const waitForIntakeWork = <T>(work: Promise<T>, signal?: AbortSignal): Promise<T> =>
+  const waitForIntakeWork = <T>(
+    work: Promise<T>,
+    signal?: AbortSignal,
+    onLateSuccess?: (value: T) => void | Promise<void>,
+  ): Promise<T> =>
     awaitAbortableWork(work, {
       signal,
       abortError: () =>
         signal ? intakeInterruption(signal) : new Error('Document Intake interrupted'),
+      ...(onLateSuccess ? { onLateSuccess } : {}),
     });
   const wasIntakeInterrupted = (error: unknown, signal: AbortSignal): boolean =>
     signal.aborted && error === intakeInterruption(signal);
@@ -245,12 +252,23 @@ export function createDocumentIntake({
         document.canonicalPath,
         () => runtime.isOpen(document.canonicalPath),
         async () => {
-          const bytes = await waitForIntakeWork(source.read(document.canonicalPath), signal);
-          if (signal?.aborted) throw intakeInterruption(signal);
+          const release = async ({ sourceToken }: PdfRead) => {
+            if (sourceToken) await source.release?.(sourceToken);
+          };
+          const read = await waitForIntakeWork(
+            source.read(document.canonicalPath),
+            signal,
+            release,
+          );
+          if (signal?.aborted) {
+            await release(read);
+            throw intakeInterruption(signal);
+          }
           await waitForIntakeWork(
             runtime.open({
               document,
-              bytes,
+              bytes: read.bytes,
+              ...(read.sourceToken ? { sourceToken: read.sourceToken } : {}),
               activate,
               ...(initialPage !== undefined ? { initialPage } : {}),
               notifyOpened,

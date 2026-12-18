@@ -423,6 +423,61 @@ describe('Document workspace adapter', () => {
     expect(remove).toHaveBeenCalledTimes(choice === 'discard' ? 1 : 0);
   });
 
+  it.each([
+    ['opens', null],
+    ['releases the native read when the surface fails', new Error('viewer failed')],
+  ] as const)('names a native read by token for open-time checks: %s', async (_, failure) => {
+    const initialSession = { schemaVersion: 3 as const, documents: [], activeDocumentPath: null };
+    const inspect = vi.fn(async () => ({ status: 'none' as const, sourceVersion: 'v1' }));
+    const captureSource = vi.fn(async () => 'captured');
+    const releaseSource = vi.fn(async () => undefined);
+    const surfaceTokens: (string | undefined)[] = [];
+    let reader: ReaderActions;
+    const workspace = createDocumentWorkspace({
+      dispatchReaderAction: (action, options) => reader.dispatch(action, options),
+      snapshot: () => reader?.snapshot() ?? { ...initialSession, revision: 0 },
+      isDocumentOpen: (path) => reader?.isDocumentOpen(path) ?? false,
+      defaultVisualState: () => ({
+        filterSettings: PRESETS.slate,
+        zoomIntent: { kind: 'fit-width' },
+        viewMode: 'single',
+      }),
+      recoveryDraftAdapter: { inspect, write: vi.fn(), reconcile: vi.fn(), remove: vi.fn() },
+      pdfSaveAdapter: {
+        captureSource,
+        releaseSource,
+        chooseDestination: async () => null,
+        releaseDestination: async () => undefined,
+        writeDestination: vi.fn(),
+      },
+      createSurface: async ({ filePath, sourceToken }) => {
+        surfaceTokens.push(sourceToken);
+        if (failure) throw failure;
+        return createControllableSurface(filePath);
+      },
+    });
+    reader = createReaderActions({
+      initialSession,
+      projection: workspace.projection,
+      persist: async () => undefined,
+    });
+    reader.observe(workspace.project);
+
+    const opening = workspace.intakeRuntime.open({
+      document: { canonicalPath: '/docs/report.pdf', title: 'report.pdf' },
+      bytes: new Uint8Array([1]),
+      sourceToken: 'read-1',
+      activate: true,
+    });
+
+    if (failure) await expect(opening).rejects.toBe(failure);
+    else await opening;
+    expect(inspect).toHaveBeenCalledExactlyOnceWith('/docs/report.pdf', 'read-1');
+    expect(surfaceTokens).toEqual(['read-1']);
+    expect(captureSource).not.toHaveBeenCalled();
+    expect(releaseSource.mock.calls).toEqual(failure ? [['read-1']] : []);
+  });
+
   it('isolates a stale Recovery Draft from a changed source Document', async () => {
     const openedBytes: number[][] = [];
     const reportError = vi.fn();
@@ -1021,7 +1076,7 @@ describe('Document workspace adapter', () => {
     const adapter = {
       captureSource: async () => 'source',
       releaseSource: async () => undefined,
-      readSource: async () => disk.slice(),
+      readSource: async () => ({ bytes: disk.slice() }),
       chooseDestination: async () => null,
       releaseDestination: async () => undefined,
       writeDestination: async () => {
@@ -1152,7 +1207,7 @@ describe('Document workspace adapter', () => {
     const intake = createDocumentIntake({
       source: {
         describe: async (path) => ({ canonicalPath: path, title: path.split('/').pop() ?? path }),
-        read: async () => new Uint8Array([1, 2, 3]),
+        read: async () => ({ bytes: new Uint8Array([1, 2, 3]) }),
       },
       runtime: workspace.intakeRuntime,
     });
@@ -1345,7 +1400,7 @@ describe('Document workspace adapter', () => {
     const intake = createDocumentIntake({
       source: {
         describe: async (path) => ({ canonicalPath: path, title: 'saved.pdf' }),
-        read: async () => new Uint8Array([1, 2, 3]),
+        read: async () => ({ bytes: new Uint8Array([1, 2, 3]) }),
       },
       runtime: {
         ...workspace.intakeRuntime,

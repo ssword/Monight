@@ -4,6 +4,7 @@ import {
   type DocumentIntakeOutcome,
   type DocumentRuntimeIntake,
 } from '../reader/document-intake';
+import type { PdfRead } from '../reader/pdf-source';
 import type {
   PersistedReadingSession,
   ReadingSessionDocument,
@@ -45,7 +46,7 @@ function createRestoringIntake(
   runtimeOverrides: Partial<DocumentRuntimeIntake> = {},
   sourceOverrides: {
     describe?: (path: string) => Promise<{ canonicalPath: string; title: string }>;
-    read?: (path: string) => Promise<Uint8Array>;
+    read?: (path: string) => Promise<PdfRead>;
   } = {},
 ) {
   const runtime: DocumentRuntimeIntake = {
@@ -66,7 +67,7 @@ function createRestoringIntake(
           canonicalPath: path,
           title: path.split('/').pop() ?? path,
         })),
-      read: sourceOverrides.read ?? (async () => new Uint8Array([1])),
+      read: sourceOverrides.read ?? (async () => ({ bytes: new Uint8Array([1]) })),
     },
     runtime,
   });
@@ -96,7 +97,7 @@ describe('Reading Session restoration', () => {
     const intake = createDocumentIntake({
       source: {
         describe: async (path) => ({ canonicalPath: path, title: 'restored.pdf' }),
-        read: async () => new Uint8Array([1]),
+        read: async () => ({ bytes: new Uint8Array([1]) }),
       },
       runtime,
       onSucceeded,
@@ -126,7 +127,7 @@ describe('Reading Session restoration', () => {
         },
         read: async (path) => {
           events.push(`read:${path}`);
-          return new Uint8Array([1]);
+          return { bytes: new Uint8Array([1]) };
         },
       },
     );
@@ -825,9 +826,9 @@ describe('Reading Session restoration', () => {
       {},
       {
         read: async (filePath) => {
-          if (filePath !== '/docs/background.pdf') return new Uint8Array([1]);
-          return new Promise<Uint8Array>((resolve) => {
-            finishBackgroundRead = resolve;
+          if (filePath !== '/docs/background.pdf') return { bytes: new Uint8Array([1]) };
+          return new Promise((resolve) => {
+            finishBackgroundRead = (bytes) => resolve({ bytes });
           });
         },
       },

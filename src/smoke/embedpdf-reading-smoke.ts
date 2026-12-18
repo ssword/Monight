@@ -66,10 +66,11 @@ async function run() {
         canonicalPath: path.replace('/alias/', '/docs/'),
         title: path.split('/').pop() ?? path,
       }),
-      read: async (path) =>
-        path.endsWith('broken.pdf')
+      read: async (path) => ({
+        bytes: path.endsWith('broken.pdf')
           ? new Uint8Array([1, 2])
           : navigationPdf(path, path.endsWith('native.pdf') ? 90 : 0),
+      }),
     },
     runtime: workspace.intakeRuntime,
   });

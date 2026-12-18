@@ -31,7 +31,8 @@ export interface RecoveryDraftRepair {
 
 /** Local crash recovery only; the original PDF remains the Annotation authority. */
 export interface RecoveryDraftAdapter {
-  inspect(documentPath: string, sourceBytes: Uint8Array): Promise<RecoveryDraftInspection>;
+  /** Inspects the draft for the native read named by `sourceToken`, when there is one. */
+  inspect(documentPath: string, sourceToken: string | undefined): Promise<RecoveryDraftInspection>;
   write(draft: RecoveryDraft): Promise<void>;
   repairAfterWrite?(repair: RecoveryDraftRepair): Promise<{ sourceVersion: string }>;
   reconcile(reconciliation: RecoveryDraftReconciliation): Promise<{ sourceVersion: string }>;

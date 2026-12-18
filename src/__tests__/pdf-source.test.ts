@@ -8,8 +8,21 @@ async function expectPdfSourceContract(source: PdfSource): Promise<void> {
     canonicalPath: '/docs/report.pdf',
     title: 'report.pdf',
   });
-  await expect(source.read('/docs/report.pdf')).resolves.toEqual(new Uint8Array([1, 2, 3]));
+  const read = await source.read('/docs/report.pdf');
+  expect(read.bytes).toEqual(new Uint8Array([1, 2, 3]));
 }
+
+/** A native side whose source read answers with `bytesResponse`. */
+const nativeSide = (bytesResponse: () => unknown) =>
+  vi.fn(async (command: string, _args?: Record<string, unknown>) => {
+    if (command === 'describe_pdf_file') {
+      return { canonicalPath: '/docs/report.pdf', title: 'report.pdf' };
+    }
+    if (command === 'open_pdf_source') return 'source-7';
+    if (command === 'read_pdf_source') return bytesResponse();
+    if (command === 'release_pdf_source') return null;
+    throw new Error(`Unexpected command: ${command}`);
+  });
 
 describe('PDF source adapters', () => {
   it('covers the in-memory adapter contract at the Document Intake seam', async () => {
@@ -25,70 +38,53 @@ describe('PDF source adapters', () => {
     await expectPdfSourceContract(source);
   });
 
-  it('covers the production metadata-then-binary transport contract', async () => {
-    const invoke = vi.fn(async (command: string) => {
-      if (command === 'describe_pdf_file') {
-        return { canonicalPath: '/docs/report.pdf', title: 'report.pdf' };
-      }
-      if (command === 'read_pdf_file') return new Uint8Array([1, 2, 3]).buffer;
-      throw new Error(`Unexpected command: ${command}`);
-    });
+  it('reads a Document natively once, then fetches the bytes of that read by token', async () => {
+    const invoke = nativeSide(() => new Uint8Array([1, 2, 3]).buffer);
     const source = createTauriPdfSource(invoke);
 
     await expectPdfSourceContract(source);
 
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
-      'describe_pdf_file',
-      'read_pdf_file',
+    expect(invoke.mock.calls).toEqual([
+      ['describe_pdf_file', { path: '/alias/report.pdf' }],
+      ['open_pdf_source', { path: '/docs/report.pdf' }],
+      ['read_pdf_source', { sourceToken: 'source-7' }],
     ]);
+    await expect(source.read('/docs/report.pdf')).resolves.toMatchObject({
+      sourceToken: 'source-7',
+    });
   });
 
-  it('accepts the typed byte view returned by packaged Tauri IPC', async () => {
-    const source = createTauriPdfSource(async (command: string) => {
-      if (command === 'describe_pdf_file') {
-        return { canonicalPath: '/docs/report.pdf', title: 'report.pdf' };
-      }
-      return new Uint8Array([1, 2, 3]);
-    });
+  it('releases the native read when its bytes cannot be fetched', async () => {
+    const invoke = nativeSide(() => ({ bytes: 'not bytes' }));
+    const source = createTauriPdfSource(invoke);
 
-    await expectPdfSourceContract(source);
+    await expect(source.read('/docs/report.pdf')).rejects.toThrow(
+      'Invalid PDF source byte response',
+    );
+    expect(invoke).toHaveBeenLastCalledWith('release_pdf_source', { token: 'source-7' });
   });
 
-  it('accepts an ArrayBuffer returned from Tauri isolation', async () => {
-    const isolatedBuffer = runInNewContext('new Uint8Array([1, 2, 3]).buffer') as ArrayBuffer;
-    expect(isolatedBuffer).not.toBeInstanceOf(ArrayBuffer);
-    const source = createTauriPdfSource(async (command: string) => {
-      if (command === 'describe_pdf_file') {
-        return { canonicalPath: '/docs/report.pdf', title: 'report.pdf' };
-      }
-      return isolatedBuffer;
-    });
-
-    await expectPdfSourceContract(source);
-  });
-
-  it('accepts the numeric byte array fallback returned by packaged Tauri IPC', async () => {
-    const source = createTauriPdfSource(async (command: string) => {
-      if (command === 'describe_pdf_file') {
-        return { canonicalPath: '/docs/report.pdf', title: 'report.pdf' };
-      }
-      return [1, 2, 3];
-    });
-
-    await expectPdfSourceContract(source);
+  it.each([
+    ['the typed byte view returned by packaged Tauri IPC', () => new Uint8Array([1, 2, 3])],
+    [
+      'an ArrayBuffer returned from Tauri isolation',
+      () => runInNewContext('new Uint8Array([1, 2, 3]).buffer'),
+    ],
+    ['the numeric byte array fallback returned by packaged Tauri IPC', () => [1, 2, 3]],
+  ])('accepts %s', async (_, response) => {
+    await expectPdfSourceContract(createTauriPdfSource(nativeSide(response)));
   });
 
   it('returns owned bytes from the production adapter instead of an IPC-backed view', async () => {
     let responseBuffer: ArrayBuffer | undefined;
-    const source = createTauriPdfSource(async (command: string) => {
-      if (command === 'describe_pdf_file') {
-        return { canonicalPath: '/docs/report.pdf', title: 'report.pdf' };
-      }
-      responseBuffer = new Uint8Array([1, 2, 3]).buffer;
-      return responseBuffer;
-    });
+    const source = createTauriPdfSource(
+      nativeSide(() => {
+        responseBuffer = new Uint8Array([1, 2, 3]).buffer;
+        return responseBuffer;
+      }),
+    );
 
-    const bytes = await source.read('/docs/report.pdf');
+    const { bytes } = await source.read('/docs/report.pdf');
     expect(responseBuffer).toBeDefined();
     new Uint8Array(responseBuffer as ArrayBuffer)[0] = 9;
 

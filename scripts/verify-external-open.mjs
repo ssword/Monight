@@ -64,7 +64,7 @@ async function checkOpeningZoom(browser, origin, { params, open, name, zoom, des
     await pageImage(page).waitFor({ state: 'visible', timeout: 5_000 });
     const { openedPaths, actualSize } = await page.evaluate(() => ({
       openedPaths: window.chromeSmoke.invocations
-        .filter(({ cmd }) => cmd === 'read_pdf_file')
+        .filter(({ cmd }) => cmd === 'open_pdf_source')
         .map(({ args }) => args.path),
       actualSize: window.chromeSmoke.displayActualSizeZoom,
     }));

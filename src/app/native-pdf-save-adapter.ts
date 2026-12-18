@@ -1,9 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { NativePdfSaveAdapter, PdfSaveDestination } from '../reader/native-pdf-editing';
 import { bytesFromNativeResponse, invokeWithBytes } from './native-bytes';
+import { readNativePdf } from './pdf-source';
 
-export const inspectNativePdfEditing = (bytes: Uint8Array): Promise<string | null> =>
-  invokeWithBytes('inspect_pdf_editing', bytes);
+export const inspectNativePdfEditing = async (
+  sourceToken: string | undefined,
+): Promise<string | null> => {
+  if (!sourceToken) throw new Error('Native editing safety inspection needs a native read');
+  return invoke<string | null>('inspect_pdf_editing', { sourceToken });
+};
 
 export const nativePdfSaveAdapter: NativePdfSaveAdapter = {
   async prepareBytes(bytes) {
@@ -15,12 +20,7 @@ export const nativePdfSaveAdapter: NativePdfSaveAdapter = {
   captureSource: (filePath, bytes) =>
     invokeWithBytes('capture_pdf_source', bytes, { path: filePath }),
   releaseSource: (token) => invoke('release_pdf_source', { token }),
-  async readSource(filePath) {
-    return bytesFromNativeResponse(
-      await invoke('read_pdf_file', { path: filePath }),
-      'Invalid native PDF read response',
-    );
-  },
+  readSource: (filePath) => readNativePdf(filePath),
   async writeOriginal(token, bytes) {
     return bytesFromNativeResponse(
       await invokeWithBytes('write_original_pdf', bytes, { token }),

@@ -18,7 +18,7 @@ type EmbedPdfViewerFactory = typeof createEmbedPdfViewerRuntime;
 
 interface CreateEmbedPdfDocumentSurfaceFactoryOptions {
   readonly actualSizeDisplay?: ActualSizeDisplay;
-  readonly assessEditing?: (bytes: Uint8Array) => Promise<string | null>;
+  readonly assessEditing?: (sourceToken: string | undefined) => Promise<string | null>;
   readonly getAnnotationDisplayName?: () => AnnotationDisplayName;
   readonly createViewer?: EmbedPdfViewerFactory;
   readonly requestPassword?: Parameters<EmbedPdfViewerFactory>[0]['requestPassword'];
@@ -31,7 +31,7 @@ export function createEmbedPdfDocumentSurfaceFactory({
   actualSizeDisplay,
   getAnnotationDisplayName = () => DEFAULT_ANNOTATION_DISPLAY_NAME,
 }: CreateEmbedPdfDocumentSurfaceFactoryOptions = {}): DocumentSurfaceFactory {
-  return async ({ filePath, title, bytes, callbacks, signal }) => {
+  return async ({ filePath, title, bytes, sourceToken, callbacks, signal }) => {
     if (signal?.aborted) throw new Error('Document Intake interrupted');
     const root = document.getElementById('pdf-container');
     if (!root) throw new Error("Container element 'pdf-container' not found");
@@ -45,7 +45,7 @@ export function createEmbedPdfDocumentSurfaceFactory({
       let readOnlyReason = 'Native editing safety inspection is unavailable';
       if (assessEditing) {
         try {
-          readOnlyReason = (await assessEditing(sourceBytes)) ?? '';
+          readOnlyReason = (await assessEditing(sourceToken)) ?? '';
         } catch {
           readOnlyReason = 'PDF safety inspection failed; this Document is read-only';
         }

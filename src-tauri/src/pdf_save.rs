@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -20,7 +20,24 @@ pub struct SaveDestination {
 struct FileVersion {
     identity: same_file::Handle,
     modified: std::time::SystemTime,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
+    /// The Recovery Draft source version of `bytes`, hashed at most once.
+    source_version: Arc<OnceLock<String>>,
+}
+
+/// A source Document as it was read, named for Recovery Drafts by its source version.
+pub struct SourceRead {
+    pub path: PathBuf,
+    pub bytes: Arc<Vec<u8>>,
+    source_version: Arc<OnceLock<String>>,
+}
+
+impl SourceRead {
+    /// Waits for the hash that registering the source started, or hashes now.
+    pub fn source_version(&self) -> &str {
+        self.source_version
+            .get_or_init(|| crate::recovery_drafts::version(&self.bytes))
+    }
 }
 
 impl FileVersion {
@@ -46,7 +63,8 @@ impl FileVersion {
         let version = Self {
             identity: same_file::Handle::from_file(file).map_err(|e| e.to_string())?,
             modified: after.modified().map_err(|e| e.to_string())?,
-            bytes,
+            bytes: Arc::new(bytes),
+            source_version: Arc::default(),
         };
         let current =
             same_file::Handle::from_path(path).map_err(|e| format!("File conflict: {e}"))?;
@@ -101,14 +119,45 @@ impl PdfSave {
         }
     }
     pub fn capture_source(&self, path: &Path, bytes: &[u8]) -> Result<String, String> {
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let version = FileVersion::read(&path)?;
-        if version.bytes != bytes {
+        if version.bytes.as_slice() != bytes {
             return Err("File conflict: source changed while opening; reload the Document".into());
         }
+        self.register(path, version)
+    }
+    /// Reads a canonical Document path and keeps that read as a source, so the webview can
+    /// refer to its bytes by token instead of sending them back.
+    pub fn open_source(&self, path: &Path) -> Result<String, String> {
+        let version = FileVersion::read(path)?;
+        self.register(path.to_path_buf(), version)
+    }
+    pub fn source(&self, token: &str) -> Result<SourceRead, String> {
+        let state = self.state.lock().map_err(|e| e.to_string())?;
+        let source = state
+            .sources
+            .get(token)
+            .ok_or("Source Document is no longer authorized")?;
+        Ok(SourceRead {
+            path: source.path.clone(),
+            bytes: source.version.bytes.clone(),
+            source_version: source.version.source_version.clone(),
+        })
+    }
+    /// Starts hashing the read while the webview still receives its bytes, so the open-time
+    /// Recovery Draft inspection finds its source version ready.
+    fn register(&self, path: PathBuf, version: FileVersion) -> Result<String, String> {
+        let (bytes, source_version) = (version.bytes.clone(), version.source_version.clone());
+        // If no thread can start, the inspection hashes instead.
+        let _ = std::thread::Builder::new()
+            .name("source-version".into())
+            .spawn(move || {
+                source_version.get_or_init(|| crate::recovery_drafts::version(&bytes));
+            });
         let token = self.next.fetch_add(1, Ordering::Relaxed).to_string();
-        state
+        self.state
+            .lock()
+            .map_err(|e| e.to_string())?
             .sources
             .insert(token.clone(), Source { path, version });
         Ok(token)
@@ -180,7 +229,7 @@ impl PdfSave {
             #[cfg(test)]
             self.write_hook,
         )?;
-        let reopened = version.bytes.clone();
+        let reopened = version.bytes.to_vec();
         state.sources.get_mut(token).unwrap().version = version;
         Ok(reopened)
     }
@@ -250,7 +299,7 @@ impl PdfSave {
             #[cfg(test)]
             hook,
         )?;
-        Ok((destination.path, reopened.bytes))
+        Ok((destination.path, Arc::unwrap_or_clone(reopened.bytes)))
     }
 }
 
@@ -335,7 +384,7 @@ fn write_pdf(
         .and_then(|dir| dir.sync_all())
         .map_err(|e| format!("PDF completion uncertain; edits retained: {e}"))?;
     let reopened = FileVersion::read(path)?;
-    if reopened.bytes != bytes {
+    if reopened.bytes.as_slice() != bytes {
         return Err("File conflict: destination changed during save; edits retained".into());
     }
     if let Some(backup) = backup {
@@ -860,6 +909,29 @@ fn verify_preservation(original: &[u8], bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_opened_source_is_hashed_before_anyone_asks_for_its_source_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        std::fs::write(&path, pdf()).unwrap();
+        let writer = PdfSave::default();
+
+        let source = writer.source(&writer.open_source(&path).unwrap()).unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while source.source_version.get().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read was never hashed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            source.source_version(),
+            crate::recovery_drafts::version(&pdf())
+        );
+    }
+
     fn pdf() -> Vec<u8> {
         use lopdf::{dictionary, Document, Object, Stream};
         let mut doc = Document::with_version("1.7");
