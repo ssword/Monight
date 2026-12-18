@@ -246,6 +246,16 @@ async function mountReader(): Promise<void> {
   }
   mockWindows('main');
   mockIPC(handleCommand, { shouldMockEvents: true });
+  // mockIPC drops invoke options, so read a byte command's header arguments here, as Rust does.
+  type Invoke = (cmd: string, args?: unknown, options?: { headers?: HeadersInit }) => unknown;
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } })
+    .__TAURI_INTERNALS__;
+  const mockedInvoke = internals.invoke;
+  internals.invoke = (cmd, args, options) => {
+    const header = new Headers(options?.headers).get('Monight-Args');
+    if (!(args instanceof Uint8Array) || header === null) return mockedInvoke(cmd, args, options);
+    return mockedInvoke(cmd, { ...JSON.parse(decodeURIComponent(header)), bytes: args }, options);
+  };
   window.chromeSmoke = {
     invocations,
     errorToasts,

@@ -33,11 +33,20 @@ pub fn inspect_recovery_draft(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    document_path: String,
-    source_bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<crate::recovery_drafts::DraftInspection, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        document_path: String,
+    }
     require_main_reader(&window)?;
-    drafts.inspect(&recovery_draft_root(&app)?, &document_path, &source_bytes)
+    let (args, source_bytes) = crate::byte_command::parse::<Args>(&request)?;
+    drafts.inspect(
+        &recovery_draft_root(&app)?,
+        &args.document_path,
+        &source_bytes,
+    )
 }
 
 #[command]
@@ -65,9 +74,23 @@ pub fn write_recovery_draft(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    draft: crate::recovery_drafts::RecoveryDraftInput,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        document_path: String,
+        source_version: String,
+        edited_revision: u64,
+    }
     require_main_reader(&window)?;
+    let (args, bytes) = crate::byte_command::parse::<Args>(&request)?;
+    let draft = crate::recovery_drafts::RecoveryDraftInput {
+        document_path: args.document_path,
+        source_version: args.source_version,
+        edited_revision: args.edited_revision,
+        bytes: bytes.to_vec(),
+    };
     drafts.write(&recovery_draft_root(&app)?, draft)
 }
 
@@ -76,9 +99,28 @@ pub fn repair_recovery_draft_after_write(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    repair: crate::recovery_drafts::RecoveryDraftRepair,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<crate::recovery_drafts::ReconciledSource, String> {
+    /// The body holds the source bytes followed by the draft bytes.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        document_path: String,
+        edited_revision: u64,
+        source_length: usize,
+    }
     require_main_reader(&window)?;
+    let (args, bytes) = crate::byte_command::parse::<Args>(&request)?;
+    if args.source_length > bytes.len() {
+        return Err("Recovery Draft repair source is longer than the request body".into());
+    }
+    let (source_bytes, draft_bytes) = bytes.split_at(args.source_length);
+    let repair = crate::recovery_drafts::RecoveryDraftRepair {
+        document_path: args.document_path,
+        source_bytes: source_bytes.to_vec(),
+        edited_revision: args.edited_revision,
+        draft_bytes: draft_bytes.to_vec(),
+    };
     drafts.repair_after_write(&recovery_draft_root(&app)?, repair)
 }
 
@@ -87,9 +129,23 @@ pub fn reconcile_recovery_draft(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    reconciliation: crate::recovery_drafts::RecoveryDraftReconciliation,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<crate::recovery_drafts::ReconciledSource, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        previous_document_path: String,
+        document_path: String,
+        persisted_revision: u64,
+    }
     require_main_reader(&window)?;
+    let (args, source_bytes) = crate::byte_command::parse::<Args>(&request)?;
+    let reconciliation = crate::recovery_drafts::RecoveryDraftReconciliation {
+        previous_document_path: args.previous_document_path,
+        document_path: args.document_path,
+        persisted_revision: args.persisted_revision,
+        source_bytes: source_bytes.to_vec(),
+    };
     drafts.reconcile(&recovery_draft_root(&app)?, reconciliation)
 }
 
@@ -718,8 +774,9 @@ mod tests {
 }
 
 #[command]
-pub fn inspect_pdf_editing(bytes: Vec<u8>) -> Option<String> {
-    crate::pdf_save::editing_status(&bytes)
+pub fn inspect_pdf_editing(request: tauri::ipc::Request<'_>) -> Result<Option<String>, String> {
+    let (_, bytes) = crate::byte_command::parse::<serde::de::IgnoredAny>(&request)?;
+    Ok(crate::pdf_save::editing_status(&bytes))
 }
 
 #[command]
@@ -764,14 +821,19 @@ pub fn write_pdf_destination(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
     document_intake: State<'_, DocumentIntake>,
-    token: String,
-    bytes: Vec<u8>,
-    source_token: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        token: String,
+        source_token: String,
+    }
     if window.label() != "main" {
         return Err("Only the main reader can save PDFs".into());
     }
-    let (path, reopened) = writer.write_destination(&token, &source_token, &bytes)?;
+    let (args, bytes) = crate::byte_command::parse::<Args>(&request)?;
+    let (path, reopened) = writer.write_destination(&args.token, &args.source_token, &bytes)?;
     document_intake.authorize([path]);
     Ok(tauri::ipc::Response::new(reopened))
 }
@@ -781,12 +843,16 @@ pub fn capture_pdf_source(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
     document_intake: State<'_, DocumentIntake>,
-    path: String,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        path: String,
+    }
     if window.label() != "main" {
         return Err("Only the main reader can save PDFs".into());
     }
+    let (Args { path }, bytes) = crate::byte_command::parse(&request)?;
     // Intake authorization is required independently of the bytes supplied by the renderer.
     document_intake.read(path.clone())?;
     writer.capture_source(std::path::Path::new(&path), &bytes)
@@ -809,12 +875,16 @@ pub fn release_pdf_source(
 pub fn write_original_pdf(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
-    token: String,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        token: String,
+    }
     if window.label() != "main" {
         return Err("Only the main reader can save PDFs".into());
     }
+    let (Args { token }, bytes) = crate::byte_command::parse(&request)?;
     Ok(tauri::ipc::Response::new(
         writer.write_original(&token, &bytes)?,
     ))
@@ -892,10 +962,15 @@ fn actual_size_zoom_from_dimensions(points: (f64, f64), millimeters: (f64, f64))
 pub async fn print_pdf(
     app: AppHandle,
     window: tauri::WebviewWindow,
-    bytes: Vec<u8>,
-    title: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        title: String,
+    }
     require_main_reader(&window)?;
+    let (Args { title }, bytes) = crate::byte_command::parse(&request)?;
+    let bytes = bytes.to_vec();
     #[cfg(target_os = "macos")]
     {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -919,8 +994,9 @@ pub async fn print_pdf(
 #[command]
 pub fn prepare_pdf_save(
     window: tauri::WebviewWindow,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
     require_main_reader(&window)?;
+    let (_, bytes) = crate::byte_command::parse::<serde::de::IgnoredAny>(&request)?;
     crate::pdf_save::prepare_save(&bytes).map(tauri::ipc::Response::new)
 }
