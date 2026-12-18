@@ -21,22 +21,52 @@ struct FileVersion {
     identity: same_file::Handle,
     modified: std::time::SystemTime,
     bytes: Arc<Vec<u8>>,
-    /// The Recovery Draft source version of `bytes`, hashed at most once.
-    source_version: Arc<OnceLock<String>>,
+    findings: Arc<Findings>,
 }
 
-/// A source Document as it was read, named for Recovery Drafts by its source version.
+/// What the open-time checks find in a read's bytes, each worked out at most once.
+#[derive(Default)]
+struct Findings {
+    source_version: OnceLock<String>,
+    editing_status: OnceLock<Option<String>>,
+}
+
+impl Findings {
+    fn source_version(&self, bytes: &[u8]) -> &str {
+        self.source_version
+            .get_or_init(|| crate::recovery_drafts::version(bytes))
+    }
+    fn editing_status(&self, bytes: &[u8]) -> Option<&str> {
+        self.editing_status
+            .get_or_init(|| editing_status(bytes))
+            .as_deref()
+    }
+}
+
+/// A source Document as it was read. Its findings wait for the work that registering the
+/// source started, or do it now.
 pub struct SourceRead {
     pub path: PathBuf,
     pub bytes: Arc<Vec<u8>>,
-    source_version: Arc<OnceLock<String>>,
+    findings: Arc<Findings>,
 }
 
 impl SourceRead {
-    /// Waits for the hash that registering the source started, or hashes now.
+    #[cfg(test)]
+    pub(crate) fn of(path: &str, bytes: &[u8]) -> Self {
+        Self {
+            path: path.into(),
+            bytes: Arc::new(bytes.to_vec()),
+            findings: Arc::default(),
+        }
+    }
+    /// Names these bytes for Recovery Drafts.
     pub fn source_version(&self) -> &str {
-        self.source_version
-            .get_or_init(|| crate::recovery_drafts::version(&self.bytes))
+        self.findings.source_version(&self.bytes)
+    }
+    /// Why these bytes may not be edited, if they may not.
+    pub fn editing_status(&self) -> Option<&str> {
+        self.findings.editing_status(&self.bytes)
     }
 }
 
@@ -64,7 +94,7 @@ impl FileVersion {
             identity: same_file::Handle::from_file(file).map_err(|e| e.to_string())?,
             modified: after.modified().map_err(|e| e.to_string())?,
             bytes: Arc::new(bytes),
-            source_version: Arc::default(),
+            findings: Arc::default(),
         };
         let current =
             same_file::Handle::from_path(path).map_err(|e| format!("File conflict: {e}"))?;
@@ -141,18 +171,19 @@ impl PdfSave {
         Ok(SourceRead {
             path: source.path.clone(),
             bytes: source.version.bytes.clone(),
-            source_version: source.version.source_version.clone(),
+            findings: source.version.findings.clone(),
         })
     }
-    /// Starts hashing the read while the webview still receives its bytes, so the open-time
-    /// Recovery Draft inspection finds its source version ready.
+    /// Starts the open-time checks' work on the read while the webview still receives its
+    /// bytes, so the checks find their answers ready.
     fn register(&self, path: PathBuf, version: FileVersion) -> Result<String, String> {
-        let (bytes, source_version) = (version.bytes.clone(), version.source_version.clone());
-        // If no thread can start, the inspection hashes instead.
+        let (bytes, findings) = (version.bytes.clone(), version.findings.clone());
+        // If no thread can start, the checks do the work instead.
         let _ = std::thread::Builder::new()
-            .name("source-version".into())
+            .name("source-findings".into())
             .spawn(move || {
-                source_version.get_or_init(|| crate::recovery_drafts::version(&bytes));
+                findings.editing_status(&bytes);
+                findings.source_version(&bytes);
             });
         let token = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         self.state
@@ -910,7 +941,7 @@ fn verify_preservation(original: &[u8], bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn an_opened_source_is_hashed_before_anyone_asks_for_its_source_version() {
+    fn an_opened_source_is_checked_before_anyone_asks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.pdf");
         std::fs::write(&path, pdf()).unwrap();
@@ -919,10 +950,12 @@ mod tests {
         let source = writer.source(&writer.open_source(&path).unwrap()).unwrap();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while source.source_version.get().is_none() {
+        while source.findings.source_version.get().is_none()
+            || source.findings.editing_status.get().is_none()
+        {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the read was never hashed"
+                "the read was never checked"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -930,6 +963,7 @@ mod tests {
             source.source_version(),
             crate::recovery_drafts::version(&pdf())
         );
+        assert_eq!(source.editing_status(), None);
     }
 
     fn pdf() -> Vec<u8> {

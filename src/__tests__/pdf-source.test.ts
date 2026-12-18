@@ -75,19 +75,14 @@ describe('PDF source adapters', () => {
     await expectPdfSourceContract(createTauriPdfSource(nativeSide(response)));
   });
 
-  it('returns owned bytes from the production adapter instead of an IPC-backed view', async () => {
-    let responseBuffer: ArrayBuffer | undefined;
-    const source = createTauriPdfSource(
-      nativeSide(() => {
-        responseBuffer = new Uint8Array([1, 2, 3]).buffer;
-        return responseBuffer;
-      }),
-    );
+  it('keeps a whole response buffer and copies out only a view of part of one', async () => {
+    const whole = new Uint8Array([1, 2, 3]).buffer;
+    const kept = await createTauriPdfSource(nativeSide(() => whole)).read('/docs/report.pdf');
+    expect(kept.bytes.buffer).toBe(whole);
 
-    const { bytes } = await source.read('/docs/report.pdf');
-    expect(responseBuffer).toBeDefined();
-    new Uint8Array(responseBuffer as ArrayBuffer)[0] = 9;
-
-    expect(bytes).toEqual(new Uint8Array([1, 2, 3]));
+    const part = new Uint8Array([0, 1, 2, 3, 4]).subarray(1, 4);
+    const copied = await createTauriPdfSource(nativeSide(() => part)).read('/docs/report.pdf');
+    expect(copied.bytes).toEqual(new Uint8Array([1, 2, 3]));
+    expect(copied.bytes.buffer.byteLength).toBe(3);
   });
 });

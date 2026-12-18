@@ -40,7 +40,6 @@ export function createEmbedPdfDocumentSurfaceFactory({
     target.dataset.visible = 'false';
     root.append(target);
     let viewer: EmbedPdfViewerRuntime | null = null;
-    const sourceBytes = bytes.slice();
     try {
       let readOnlyReason = 'Native editing safety inspection is unavailable';
       if (assessEditing) {
@@ -65,7 +64,7 @@ export function createEmbedPdfDocumentSurfaceFactory({
         status.textContent = readOnlyReason;
         target.prepend(status);
       }
-      await viewer.open({ bytes: sourceBytes, title, filePath, signal });
+      await viewer.open({ bytes, title, filePath, signal });
       if (signal?.aborted) throw new Error('Document Intake interrupted');
     } catch (error) {
       await viewer?.destroy();
@@ -90,7 +89,7 @@ export function createEmbedPdfDocumentSurfaceFactory({
         return createInternalDocumentPage(pageNumber, { pageNumber });
       },
       async getData() {
-        return sourceBytes.slice();
+        return bytes.slice();
       },
       search: (query, options) => openedViewer.search(query, options),
       getOutline: (options) => openedViewer.outline(options),
