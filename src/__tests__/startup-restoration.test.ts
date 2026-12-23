@@ -5,6 +5,7 @@ import {
   type DocumentIntake,
   type DocumentRuntimeIntake,
 } from '../reader/document-intake';
+import type { PdfRead } from '../reader/pdf-source';
 import type {
   PersistedReadingSession,
   ReadingSessionDocument,
@@ -45,7 +46,7 @@ function createRestoringIntake(
   runtimeOverrides: Partial<DocumentRuntimeIntake> = {},
   sourceOverrides: {
     describe?: (path: string) => Promise<{ canonicalPath: string; title: string }>;
-    read?: (path: string) => Promise<Uint8Array>;
+    read?: (path: string) => Promise<PdfRead>;
   } = {},
 ) {
   const runtime: DocumentRuntimeIntake = {
@@ -66,7 +67,7 @@ function createRestoringIntake(
           canonicalPath: path,
           title: path.split('/').pop() ?? path,
         })),
-      read: sourceOverrides.read ?? (async () => new Uint8Array([1])),
+      read: sourceOverrides.read ?? (async () => ({ bytes: new Uint8Array([1]) })),
     },
     runtime,
   });
@@ -246,7 +247,7 @@ describe('startup Reading Session workflow', () => {
         },
         read: async (path) => {
           events.push(`read:${path}`);
-          return new Uint8Array([1]);
+          return { bytes: new Uint8Array([1]) };
         },
       },
     );

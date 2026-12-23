@@ -3,9 +3,20 @@ export interface DocumentMetadata {
   readonly title: string;
 }
 
+/**
+ * A Document's bytes as the native side read them. `sourceToken` names that read on the
+ * native side, so later checks refer to it instead of sending the bytes back. Whoever
+ * holds a token releases it once no Document uses the read.
+ */
+export interface PdfRead {
+  readonly bytes: Uint8Array;
+  readonly sourceToken?: string;
+}
+
 export interface PdfSource {
   describe(requestedPath: string): Promise<DocumentMetadata>;
-  read(canonicalPath: string): Promise<Uint8Array>;
+  read(canonicalPath: string): Promise<PdfRead>;
+  release?(sourceToken: string): Promise<void>;
 }
 
 export interface InMemoryPdfDocument extends DocumentMetadata {
@@ -38,7 +49,7 @@ export function createInMemoryPdfSource(documents: readonly InMemoryPdfDocument[
     async read(canonicalPath) {
       const bytes = bytesByCanonicalPath.get(canonicalPath);
       if (!bytes) throw new Error(`Unknown canonical Document path: ${canonicalPath}`);
-      return bytes.slice();
+      return { bytes: bytes.slice() };
     },
   };
 }

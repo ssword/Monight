@@ -340,7 +340,8 @@ pub fn run() {
             commands::write_original_pdf,
             commands::capture_pdf_source,
             commands::release_pdf_source,
-            commands::read_pdf_file,
+            commands::open_pdf_source,
+            commands::read_pdf_source,
             commands::open_pdf_dialog,
             commands::describe_pdf_file,
             commands::get_file_name,
@@ -660,10 +661,9 @@ mod tests {
                 position,
             }),
         );
-        assert!(
-            commands::read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake)
-                .is_err()
-        );
+        assert!(document_intake
+            .authorized(fixture.to_string_lossy().to_string())
+            .is_err());
         authorize_window_drop(
             &document_intake,
             &tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
@@ -672,14 +672,12 @@ mod tests {
             }),
         );
 
-        assert!(
-            commands::read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake)
-                .is_ok()
-        );
-        assert!(
-            commands::read_pdf_bytes(denied.to_string_lossy().to_string(), &document_intake)
-                .is_err()
-        );
+        assert!(document_intake
+            .authorized(fixture.to_string_lossy().to_string())
+            .is_ok());
+        assert!(document_intake
+            .authorized(denied.to_string_lossy().to_string())
+            .is_err());
         std::fs::remove_file(denied).expect("test copy should be removed");
     }
 
@@ -702,11 +700,10 @@ mod tests {
         );
         assert_eq!(payload.page, None);
         assert_eq!(payload.source, ExternalOpenSource::OperatingSystem);
-        assert!(commands::read_pdf_bytes(payload.files[0].clone(), &document_intake).is_ok());
-        assert!(
-            commands::read_pdf_bytes(denied.to_string_lossy().to_string(), &document_intake)
-                .is_err()
-        );
+        assert!(document_intake.authorized(payload.files[0].clone()).is_ok());
+        assert!(document_intake
+            .authorized(denied.to_string_lossy().to_string())
+            .is_err());
         std::fs::remove_file(denied).expect("test copy should be removed");
     }
 
@@ -733,10 +730,9 @@ mod tests {
             .expect("file association paths should be forwarded in order");
 
         assert_eq!(payload.files, expected_paths);
-        assert!(
-            commands::read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake)
-                .is_ok()
-        );
+        assert!(document_intake
+            .authorized(fixture.to_string_lossy().to_string())
+            .is_ok());
     }
 
     #[test]
@@ -751,11 +747,10 @@ mod tests {
 
         assert_eq!(payload.page, Some(4));
         assert_eq!(payload.source, ExternalOpenSource::CommandLine);
-        assert!(commands::read_pdf_bytes(payload.files[0].clone(), &document_intake).is_ok());
-        assert!(
-            commands::read_pdf_bytes(denied.to_string_lossy().to_string(), &document_intake)
-                .is_err()
-        );
+        assert!(document_intake.authorized(payload.files[0].clone()).is_ok());
+        assert!(document_intake
+            .authorized(denied.to_string_lossy().to_string())
+            .is_err());
         std::fs::remove_file(denied).expect("test copy should be removed");
     }
 
@@ -788,7 +783,7 @@ mod tests {
             vec![expected_document_path.to_string_lossy().to_string()]
         );
         assert_eq!(payload.page, Some(5));
-        assert!(commands::read_pdf_bytes(payload.files[0].clone(), &document_intake).is_ok());
+        assert!(document_intake.authorized(payload.files[0].clone()).is_ok());
     }
 
     #[test]
@@ -813,10 +808,9 @@ mod tests {
             ]
         );
         assert_eq!(payload.page, Some(9));
-        assert!(
-            commands::read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake)
-                .is_ok()
-        );
+        assert!(document_intake
+            .authorized(fixture.to_string_lossy().to_string())
+            .is_ok());
     }
 
     #[test]

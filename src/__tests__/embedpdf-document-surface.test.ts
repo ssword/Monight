@@ -490,6 +490,7 @@ describe('EmbedPDF Document surface', () => {
       filePath: '/docs/protected.pdf',
       title: 'protected.pdf',
       bytes: new Uint8Array([1, 2, 3]),
+      sourceToken: 'source-1',
       callbacks: {
         readingPositionObserved: vi.fn(),
         readingPositionSettled: vi.fn(),
@@ -499,7 +500,7 @@ describe('EmbedPDF Document surface', () => {
       },
     });
 
-    expect(assessEditing).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]));
+    expect(assessEditing).toHaveBeenCalledWith('source-1');
     expect(createViewer).toHaveBeenCalledWith(expect.objectContaining({ readOnlyReason: reason }));
     expect(document.querySelector('[role="status"]')?.textContent).toBe(reason);
     expect(surface.runtime.editing?.state()).toEqual({
@@ -690,7 +691,7 @@ describe('EmbedPDF Document surface', () => {
     const intake = createDocumentIntake({
       source: {
         describe: async () => ({ canonicalPath: '/docs/report.pdf', title: 'report.pdf' }),
-        read: async () => new Uint8Array([1, 2, 3]),
+        read: async () => ({ bytes: new Uint8Array([1, 2, 3]) }),
       },
       runtime: workspace.intakeRuntime,
     });
@@ -757,7 +758,7 @@ describe('EmbedPDF Document surface', () => {
           canonicalPath: path,
           title: path.endsWith('invalid.pdf') ? 'invalid.pdf' : 'report.pdf',
         }),
-        read: async () => new Uint8Array([1, 2, 3]),
+        read: async () => ({ bytes: new Uint8Array([1, 2, 3]) }),
       },
       runtime: workspace.intakeRuntime,
     });

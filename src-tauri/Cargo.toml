@@ -61,3 +61,8 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# SHA-256 names every source Document for Recovery Drafts. Optimized for size, it takes
+# 1.7 times as long to hash a large PDF.
+[profile.release.package.sha2]
+opt-level = 3

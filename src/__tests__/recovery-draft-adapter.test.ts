@@ -26,7 +26,7 @@ describe('native Recovery Draft adapter', () => {
       .mockResolvedValueOnce(new Uint8Array([7, 8]).buffer);
 
     await expect(
-      nativeRecoveryDraftAdapter.inspect('/docs/report.pdf', new Uint8Array([1, 2])),
+      nativeRecoveryDraftAdapter.inspect('/docs/report.pdf', 'source-1'),
     ).resolves.toEqual({
       status: 'available',
       sourceVersion: 'source-v1',
@@ -37,11 +37,8 @@ describe('native Recovery Draft adapter', () => {
         bytes: new Uint8Array([7, 8]),
       },
     });
-    const [inspectCall, ...laterCalls] = vi.mocked(invoke).mock.calls;
-    expect(inspectCall?.[0]).toBe('inspect_recovery_draft');
-    expect(inspectCall?.[1]).toEqual(new Uint8Array([1, 2]));
-    expect(byteCommandArgs(inspectCall?.[2])).toEqual({ documentPath: '/docs/report.pdf' });
-    expect(laterCalls).toEqual([
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ['inspect_recovery_draft', { sourceToken: 'source-1' }],
       [
         'read_recovery_draft',
         {
@@ -51,6 +48,13 @@ describe('native Recovery Draft adapter', () => {
         },
       ],
     ]);
+  });
+
+  it('needs a native read to inspect, so it never sends the source bytes back', async () => {
+    await expect(nativeRecoveryDraftAdapter.inspect('/docs/report.pdf', undefined)).rejects.toThrow(
+      'Recovery Draft inspection needs a native read',
+    );
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('passes edited revision and bytes to the native atomic writer', async () => {

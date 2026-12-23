@@ -22,12 +22,11 @@ const asBytes = (response: unknown): Uint8Array =>
   bytesFromNativeResponse(response, 'Invalid Recovery Draft response');
 
 export const nativeRecoveryDraftAdapter: RecoveryDraftAdapter = {
-  async inspect(documentPath, sourceBytes): Promise<RecoveryDraftInspection> {
-    const inspection = await invokeWithBytes<NativeDraftInspection>(
-      'inspect_recovery_draft',
-      sourceBytes,
-      { documentPath },
-    );
+  async inspect(documentPath, sourceToken): Promise<RecoveryDraftInspection> {
+    if (!sourceToken) throw new Error('Recovery Draft inspection needs a native read');
+    const inspection = await invoke<NativeDraftInspection>('inspect_recovery_draft', {
+      sourceToken,
+    });
     if (inspection.status !== 'available') return inspection;
     const response = await invoke('read_recovery_draft', {
       documentPath,
