@@ -17,8 +17,7 @@ pub struct DraftMetadata {
     pub edited_revision: u64,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct RecoveryDraftInput {
     pub document_path: String,
     pub source_version: String,
@@ -26,8 +25,7 @@ pub struct RecoveryDraftInput {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct RecoveryDraftReconciliation {
     pub previous_document_path: String,
     pub document_path: String,
@@ -35,8 +33,7 @@ pub struct RecoveryDraftReconciliation {
     pub source_bytes: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct RecoveryDraftRepair {
     pub document_path: String,
     pub source_bytes: Vec<u8>,
@@ -75,7 +72,8 @@ pub struct RecoveryDrafts {
     authorized_sources: Mutex<HashMap<String, String>>,
 }
 
-fn version(bytes: &[u8]) -> String {
+/// Names a source Document's bytes, so a Recovery Draft applies only to the bytes it edited.
+pub(crate) fn version(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -203,15 +201,18 @@ impl RecoveryDrafts {
     pub fn inspect(
         &self,
         root: &Path,
-        document_path: &str,
-        source_bytes: &[u8],
+        source: &crate::pdf_save::SourceRead,
     ) -> Result<DraftInspection, String> {
-        let canonical_path = canonical_source(document_path, source_bytes)?;
-        if crate::pdf_save::editing_status(source_bytes).is_some() {
+        let document_path = source
+            .path
+            .to_str()
+            .ok_or("Recovery Draft source path is invalid")?;
+        let canonical_path = canonical_source(document_path, &source.bytes)?;
+        if source.editing_status().is_some() {
             self.revoke(root, &canonical_path)?;
             return Ok(DraftInspection::Protected);
         }
-        let source_version = version(source_bytes);
+        let source_version = source.source_version().to_owned();
         self.authorized_sources
             .lock()
             .map_err(|error| error.to_string())?
@@ -407,6 +408,10 @@ impl RecoveryDrafts {
 mod tests {
     use super::*;
 
+    fn read(path: &str, bytes: &[u8]) -> crate::pdf_save::SourceRead {
+        crate::pdf_save::SourceRead::of(path, bytes)
+    }
+
     fn pdf() -> Vec<u8> {
         use lopdf::{dictionary, Document, Object, Stream};
         let mut document = Document::with_version("1.7");
@@ -450,7 +455,7 @@ mod tests {
         let (source, bytes) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let first_run = RecoveryDrafts::default();
-        let source_version = match first_run.inspect(&root, &path, &bytes).unwrap() {
+        let source_version = match first_run.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -467,7 +472,7 @@ mod tests {
             .unwrap();
 
         let restarted = RecoveryDrafts::default();
-        let draft = match restarted.inspect(&root, &path, &bytes).unwrap() {
+        let draft = match restarted.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::Available { draft, .. } => draft,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -482,7 +487,7 @@ mod tests {
         let (unrelated, unrelated_bytes) = source_fixture(directory.path(), "unrelated.pdf");
         assert!(matches!(
             restarted
-                .inspect(&root, &unrelated.to_string_lossy(), &unrelated_bytes)
+                .inspect(&root, &read(&unrelated.to_string_lossy(), &unrelated_bytes))
                 .unwrap(),
             DraftInspection::None { .. }
         ));
@@ -491,7 +496,7 @@ mod tests {
         std::fs::write(&source, &changed).unwrap();
         assert!(matches!(
             RecoveryDrafts::default()
-                .inspect(&root, &path, &changed)
+                .inspect(&root, &read(&path, &changed))
                 .unwrap(),
             DraftInspection::Stale { .. }
         ));
@@ -505,7 +510,7 @@ mod tests {
         let (source, bytes) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let first_run = RecoveryDrafts::default();
-        let source_version = match first_run.inspect(&root, &path, &bytes).unwrap() {
+        let source_version = match first_run.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -523,7 +528,7 @@ mod tests {
 
         let restarted = RecoveryDrafts::default();
         assert!(matches!(
-            restarted.inspect(&root, &path, &bytes).unwrap(),
+            restarted.inspect(&root, &read(&path, &bytes)).unwrap(),
             DraftInspection::Available { .. }
         ));
         std::fs::write(&source, changed_pdf(bytes)).unwrap();
@@ -541,7 +546,7 @@ mod tests {
         let (source, bytes) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let drafts = RecoveryDrafts::default();
-        let source_version = match drafts.inspect(&root, &path, &bytes).unwrap() {
+        let source_version = match drafts.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -579,7 +584,7 @@ mod tests {
 
         assert!(!draft_path(&root, &path).exists());
         assert!(matches!(
-            drafts.inspect(&root, &destination, &saved).unwrap(),
+            drafts.inspect(&root, &read(&destination, &saved)).unwrap(),
             DraftInspection::Available { draft, .. }
                 if draft.edited_revision == 5 && draft.document_path == destination
         ));
@@ -606,7 +611,7 @@ mod tests {
         let (source, bytes) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let drafts = RecoveryDrafts::default();
-        let source_version = match drafts.inspect(&root, &path, &bytes).unwrap() {
+        let source_version = match drafts.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -669,7 +674,7 @@ mod tests {
             .unwrap();
         let restarted = RecoveryDrafts::default();
         assert!(matches!(
-            restarted.inspect(&root, &destination, &saved).unwrap(),
+            restarted.inspect(&root, &read(&destination, &saved)).unwrap(),
             DraftInspection::Available { draft, .. }
                 if draft.edited_revision == 2 && draft.document_path == destination
         ));
@@ -688,7 +693,7 @@ mod tests {
         let (source, bytes) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let first_run = RecoveryDrafts::default();
-        let source_version = match first_run.inspect(&root, &path, &bytes).unwrap() {
+        let source_version = match first_run.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -729,7 +734,7 @@ mod tests {
         let (source, original) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let drafts = RecoveryDrafts::default();
-        let old_version = match drafts.inspect(&root, &path, &original).unwrap() {
+        let old_version = match drafts.inspect(&root, &read(&path, &original)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -761,7 +766,7 @@ mod tests {
 
         assert_eq!(repaired.source_version, version(&written));
         assert!(matches!(
-            drafts.inspect(&root, &path, &written).unwrap(),
+            drafts.inspect(&root, &read(&path, &written)).unwrap(),
             DraftInspection::Available { draft, .. } if draft.edited_revision == 2
         ));
         drafts
@@ -803,7 +808,7 @@ mod tests {
         std::fs::write(&source, &protected_bytes).unwrap();
         assert_eq!(
             RecoveryDrafts::default()
-                .inspect(&root, &source.to_string_lossy(), protected_bytes)
+                .inspect(&root, &read(&source.to_string_lossy(), protected_bytes))
                 .unwrap(),
             DraftInspection::Protected
         );
@@ -817,7 +822,7 @@ mod tests {
         let (source, bytes) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let drafts = RecoveryDrafts::default();
-        let source_version = match drafts.inspect(&root, &path, &bytes).unwrap() {
+        let source_version = match drafts.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -839,7 +844,9 @@ mod tests {
         std::fs::write(&source, &protected_bytes).unwrap();
 
         assert_eq!(
-            drafts.inspect(&root, &path, protected_bytes).unwrap(),
+            drafts
+                .inspect(&root, &read(&path, protected_bytes))
+                .unwrap(),
             DraftInspection::Protected
         );
         assert!(!draft_path(&root, &path).exists());
@@ -852,7 +859,7 @@ mod tests {
         let (source, bytes) = source_fixture(directory.path(), "source.pdf");
         let path = source.to_string_lossy().to_string();
         let drafts = RecoveryDrafts::default();
-        let source_version = match drafts.inspect(&root, &path, &bytes).unwrap() {
+        let source_version = match drafts.inspect(&root, &read(&path, &bytes)).unwrap() {
             DraftInspection::None { source_version } => source_version,
             result => panic!("unexpected inspection: {result:?}"),
         };
@@ -887,7 +894,7 @@ mod tests {
             let drafts = RecoveryDrafts::default();
 
             assert_eq!(
-                drafts.inspect(&root, &path, bytes).unwrap(),
+                drafts.inspect(&root, &read(&path, bytes)).unwrap(),
                 DraftInspection::Protected
             );
             assert!(drafts

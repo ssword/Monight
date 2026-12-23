@@ -2401,7 +2401,7 @@ describe('Reader Actions', () => {
   });
 
   it('reopens a duplicate path through normal Document Intake semantics', async () => {
-    const read = vi.fn(async () => new Uint8Array([1]));
+    const read = vi.fn(async () => ({ bytes: new Uint8Array([1]) }));
     const open = vi.fn(async () => undefined);
     const onSucceeded = vi.fn();
     let reader!: ReturnType<typeof createReaderActions>;

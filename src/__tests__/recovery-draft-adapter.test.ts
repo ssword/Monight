@@ -4,6 +4,11 @@ import { nativeRecoveryDraftAdapter } from '../app/recovery-draft-adapter';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
+const byteCommandArgs = (options: unknown): unknown =>
+  JSON.parse(
+    decodeURIComponent((options as { headers: Record<string, string> }).headers['Monight-Args']),
+  );
+
 describe('native Recovery Draft adapter', () => {
   beforeEach(() => vi.mocked(invoke).mockReset());
 
@@ -21,7 +26,7 @@ describe('native Recovery Draft adapter', () => {
       .mockResolvedValueOnce(new Uint8Array([7, 8]).buffer);
 
     await expect(
-      nativeRecoveryDraftAdapter.inspect('/docs/report.pdf', new Uint8Array([1, 2])),
+      nativeRecoveryDraftAdapter.inspect('/docs/report.pdf', 'source-1'),
     ).resolves.toEqual({
       status: 'available',
       sourceVersion: 'source-v1',
@@ -33,13 +38,7 @@ describe('native Recovery Draft adapter', () => {
       },
     });
     expect(vi.mocked(invoke).mock.calls).toEqual([
-      [
-        'inspect_recovery_draft',
-        {
-          documentPath: '/docs/report.pdf',
-          sourceBytes: [1, 2],
-        },
-      ],
+      ['inspect_recovery_draft', { sourceToken: 'source-1' }],
       [
         'read_recovery_draft',
         {
@@ -49,6 +48,13 @@ describe('native Recovery Draft adapter', () => {
         },
       ],
     ]);
+  });
+
+  it('needs a native read to inspect, so it never sends the source bytes back', async () => {
+    await expect(nativeRecoveryDraftAdapter.inspect('/docs/report.pdf', undefined)).rejects.toThrow(
+      'Recovery Draft inspection needs a native read',
+    );
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('passes edited revision and bytes to the native atomic writer', async () => {
@@ -61,13 +67,12 @@ describe('native Recovery Draft adapter', () => {
       bytes: new Uint8Array([3, 4]),
     });
 
-    expect(invoke).toHaveBeenCalledWith('write_recovery_draft', {
-      draft: {
-        documentPath: '/docs/report.pdf',
-        sourceVersion: 'source-v1',
-        editedRevision: 4,
-        bytes: [3, 4],
-      },
+    const [[command, body, options]] = vi.mocked(invoke).mock.calls;
+    expect([command, body]).toEqual(['write_recovery_draft', new Uint8Array([3, 4])]);
+    expect(byteCommandArgs(options)).toEqual({
+      documentPath: '/docs/report.pdf',
+      sourceVersion: 'source-v1',
+      editedRevision: 4,
     });
   });
 
@@ -77,19 +82,21 @@ describe('native Recovery Draft adapter', () => {
     await expect(
       nativeRecoveryDraftAdapter.repairAfterWrite?.({
         documentPath: '/docs/report.pdf',
-        sourceBytes: new Uint8Array([1]),
+        sourceBytes: new Uint8Array([1, 2]),
         editedRevision: 5,
-        draftBytes: new Uint8Array([2]),
+        draftBytes: new Uint8Array([3]),
       }),
     ).resolves.toEqual({ sourceVersion: 'source-v2' });
 
-    expect(invoke).toHaveBeenCalledWith('repair_recovery_draft_after_write', {
-      repair: {
-        documentPath: '/docs/report.pdf',
-        sourceBytes: [1],
-        editedRevision: 5,
-        draftBytes: [2],
-      },
+    const [[command, body, options]] = vi.mocked(invoke).mock.calls;
+    expect([command, body]).toEqual([
+      'repair_recovery_draft_after_write',
+      new Uint8Array([1, 2, 3]),
+    ]);
+    expect(byteCommandArgs(options)).toEqual({
+      documentPath: '/docs/report.pdf',
+      editedRevision: 5,
+      sourceLength: 2,
     });
   });
 });

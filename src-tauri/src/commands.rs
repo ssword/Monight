@@ -29,15 +29,16 @@ fn require_main_reader(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[command]
-pub fn inspect_recovery_draft(
+pub async fn inspect_recovery_draft(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    document_path: String,
-    source_bytes: Vec<u8>,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
 ) -> Result<crate::recovery_drafts::DraftInspection, String> {
     require_main_reader(&window)?;
-    drafts.inspect(&recovery_draft_root(&app)?, &document_path, &source_bytes)
+    let source = writer.source(&source_token)?;
+    drafts.inspect(&recovery_draft_root(&app)?, &source)
 }
 
 #[command]
@@ -65,9 +66,23 @@ pub fn write_recovery_draft(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    draft: crate::recovery_drafts::RecoveryDraftInput,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        document_path: String,
+        source_version: String,
+        edited_revision: u64,
+    }
     require_main_reader(&window)?;
+    let (args, bytes) = crate::byte_command::parse::<Args>(&request)?;
+    let draft = crate::recovery_drafts::RecoveryDraftInput {
+        document_path: args.document_path,
+        source_version: args.source_version,
+        edited_revision: args.edited_revision,
+        bytes: bytes.to_vec(),
+    };
     drafts.write(&recovery_draft_root(&app)?, draft)
 }
 
@@ -76,9 +91,28 @@ pub fn repair_recovery_draft_after_write(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    repair: crate::recovery_drafts::RecoveryDraftRepair,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<crate::recovery_drafts::ReconciledSource, String> {
+    /// The body holds the source bytes followed by the draft bytes.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        document_path: String,
+        edited_revision: u64,
+        source_length: usize,
+    }
     require_main_reader(&window)?;
+    let (args, bytes) = crate::byte_command::parse::<Args>(&request)?;
+    if args.source_length > bytes.len() {
+        return Err("Recovery Draft repair source is longer than the request body".into());
+    }
+    let (source_bytes, draft_bytes) = bytes.split_at(args.source_length);
+    let repair = crate::recovery_drafts::RecoveryDraftRepair {
+        document_path: args.document_path,
+        source_bytes: source_bytes.to_vec(),
+        edited_revision: args.edited_revision,
+        draft_bytes: draft_bytes.to_vec(),
+    };
     drafts.repair_after_write(&recovery_draft_root(&app)?, repair)
 }
 
@@ -87,9 +121,23 @@ pub fn reconcile_recovery_draft(
     app: AppHandle,
     window: tauri::WebviewWindow,
     drafts: State<'_, crate::recovery_drafts::RecoveryDrafts>,
-    reconciliation: crate::recovery_drafts::RecoveryDraftReconciliation,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<crate::recovery_drafts::ReconciledSource, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        previous_document_path: String,
+        document_path: String,
+        persisted_revision: u64,
+    }
     require_main_reader(&window)?;
+    let (args, source_bytes) = crate::byte_command::parse::<Args>(&request)?;
+    let reconciliation = crate::recovery_drafts::RecoveryDraftReconciliation {
+        previous_document_path: args.previous_document_path,
+        document_path: args.document_path,
+        persisted_revision: args.persisted_revision,
+        source_bytes: source_bytes.to_vec(),
+    };
     drafts.reconcile(&recovery_draft_root(&app)?, reconciliation)
 }
 
@@ -155,30 +203,34 @@ fn calculate_pdf_window_frame(
     }
 }
 
-/// Read and validate a PDF file, returning raw bytes.
-/// This is the pure, testable core — no Tauri dependencies.
-pub(crate) fn read_pdf_bytes(
+/// Authorizes a Document path and keeps a native read of it as a source.
+pub(crate) fn open_pdf_source_at(
     path: String,
     document_intake: &DocumentIntake,
-) -> Result<Vec<u8>, String> {
-    document_intake.read(path)
+    writer: &crate::pdf_save::PdfSave,
+) -> Result<String, String> {
+    writer.open_source(&document_intake.authorized(path)?)
 }
 
-/// Read a PDF file and return raw bytes via Tauri's binary response mechanism.
+/// Reads an authorized Document once and returns the token of that read. The webview
+/// fetches the bytes with `read_pdf_source` and names them by token afterwards.
 #[command]
-pub async fn read_pdf_file(
+pub async fn open_pdf_source(
     path: String,
     document_intake: State<'_, DocumentIntake>,
-) -> Result<tauri::ipc::Response, String> {
-    read_pdf_response(path, document_intake.inner())
+    writer: State<'_, crate::pdf_save::PdfSave>,
+) -> Result<String, String> {
+    open_pdf_source_at(path, document_intake.inner(), writer.inner())
 }
 
-pub(crate) fn read_pdf_response(
-    path: String,
-    document_intake: &DocumentIntake,
+/// Returns the bytes of an opened source as a raw IPC body.
+#[command]
+pub async fn read_pdf_source(
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
 ) -> Result<tauri::ipc::Response, String> {
-    let bytes = read_pdf_bytes(path, document_intake)?;
-    Ok(tauri::ipc::Response::new(bytes))
+    let source = writer.source(&source_token)?;
+    Ok(tauri::ipc::Response::new(source.bytes.to_vec()))
 }
 
 /// Open the native Document picker and authorize its selection before returning paths.
@@ -461,9 +513,9 @@ mod tests {
                 title: "sample.pdf".to_string(),
             }
         );
-        assert!(
-            read_pdf_bytes(canonical.to_string_lossy().to_string(), &document_intake,).is_err()
-        );
+        assert!(document_intake
+            .authorized(canonical.to_string_lossy().to_string())
+            .is_err());
         assert_eq!(
             serde_json::to_value(description).expect("description should serialize"),
             serde_json::json!({
@@ -536,54 +588,40 @@ mod tests {
     }
 
     #[test]
-    fn test_read_pdf_bytes_returns_correct_content() {
+    fn opening_a_pdf_source_keeps_the_exact_bytes_of_an_authorized_document() {
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.pdf");
         let expected = std::fs::read(&fixture).expect("fixture should be readable");
         let document_intake = DocumentIntake::default();
+        let writer = crate::pdf_save::PdfSave::default();
+        let path = fixture.to_string_lossy().to_string();
+
+        assert!(open_pdf_source_at(path.clone(), &document_intake, &writer).is_err());
         authorize_dialog_selection(&document_intake, [fixture.clone()]);
+        let token = open_pdf_source_at(path, &document_intake, &writer)
+            .expect("an authorized PDF should open");
 
-        let result = read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake);
-
-        assert!(
-            result.is_ok(),
-            "read_pdf_bytes should succeed for a valid PDF"
+        let source = writer.source(&token).expect("the source should stay open");
+        assert_eq!(source.path, fixture.canonicalize().unwrap());
+        assert_eq!(*source.bytes, expected);
+        assert_eq!(
+            source.source_version(),
+            crate::recovery_drafts::version(&expected)
         );
-        let bytes = result.unwrap();
-        assert_eq!(bytes.len(), expected.len());
-        assert_eq!(bytes, expected);
+        writer.release_source(&token);
+        assert!(writer.source(&token).is_err());
     }
 
     #[test]
-    fn read_pdf_response_uses_the_raw_byte_ipc_body() {
-        use tauri::ipc::{InvokeResponseBody, IpcResponse};
-
-        let fixture =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.pdf");
-        let expected = std::fs::read(&fixture).expect("fixture should be readable");
-        let document_intake = DocumentIntake::default();
-        authorize_dialog_selection(&document_intake, [fixture.clone()]);
-
-        let response = read_pdf_response(fixture.to_string_lossy().to_string(), &document_intake)
-            .expect("authorized PDF should return an IPC response");
-        let body = IpcResponse::body(response).expect("IPC response body should resolve");
-
-        match body {
-            InvokeResponseBody::Raw(bytes) => assert_eq!(bytes, expected),
-            InvokeResponseBody::Json(_) => panic!("PDF bytes must not be encoded as JSON"),
-        }
-    }
-
-    #[test]
-    fn test_read_pdf_bytes_rejects_unsupported_extension() {
+    fn intake_authorization_rejects_unsupported_extension() {
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/readme.txt");
         let document_intake = DocumentIntake::default();
         authorize_dialog_selection(&document_intake, [fixture.clone()]);
 
-        let result = read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake);
+        let result = document_intake.authorized(fixture.to_string_lossy().to_string());
 
-        assert!(result.is_err(), "read_pdf_bytes should reject .txt files");
+        assert!(result.is_err(), "intake should reject .txt files");
         let err = result.unwrap_err();
         assert!(
             err.contains("Unsupported file type"),
@@ -598,17 +636,14 @@ mod tests {
     }
 
     #[test]
-    fn test_read_pdf_bytes_errors_for_missing_file() {
+    fn intake_authorization_errors_for_missing_file() {
         let missing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/does_not_exist.pdf");
         let document_intake = DocumentIntake::default();
 
-        let result = read_pdf_bytes(missing.to_string_lossy().to_string(), &document_intake);
+        let result = document_intake.authorized(missing.to_string_lossy().to_string());
 
-        assert!(
-            result.is_err(),
-            "read_pdf_bytes should fail for missing files"
-        );
+        assert!(result.is_err(), "intake should fail for missing files");
         let err = result.unwrap_err();
         assert!(
             err.contains("File not found"),
@@ -626,7 +661,8 @@ mod tests {
         document_intake
             .validate(fixture.to_string_lossy().to_string())
             .expect("fixture should be a valid Document path");
-        let error = read_pdf_bytes(fixture.to_string_lossy().to_string(), &document_intake)
+        let error = document_intake
+            .authorized(fixture.to_string_lossy().to_string())
             .expect_err("validation must not authorize a Document");
 
         assert!(error.contains("not authorized"));
@@ -642,8 +678,10 @@ mod tests {
         let selected = authorize_dialog_selection(&document_intake, [fixture.clone()]);
 
         assert_eq!(selected, vec![canonical.to_string_lossy().to_string()]);
-        assert!(read_pdf_bytes(selected[0].clone(), &document_intake).is_ok());
-        assert!(read_pdf_bytes(denied.to_string_lossy().to_string(), &document_intake).is_err());
+        assert!(document_intake.authorized(selected[0].clone()).is_ok());
+        assert!(document_intake
+            .authorized(denied.to_string_lossy().to_string())
+            .is_err());
         std::fs::remove_file(denied).expect("test copy should be removed");
     }
 
@@ -678,21 +716,15 @@ mod tests {
         persisted_recent_documents["recentDocuments"]["documents"] =
             serde_json::json!([{ "filePath": added_after_startup }]);
 
-        assert!(read_pdf_bytes(
-            recent_document.to_string_lossy().to_string(),
-            &document_intake
-        )
-        .is_ok());
-        assert!(read_pdf_bytes(
-            session_document.to_string_lossy().to_string(),
-            &document_intake
-        )
-        .is_ok());
-        assert!(read_pdf_bytes(
-            added_after_startup.to_string_lossy().to_string(),
-            &document_intake
-        )
-        .is_err());
+        assert!(document_intake
+            .authorized(recent_document.to_string_lossy().to_string())
+            .is_ok());
+        assert!(document_intake
+            .authorized(session_document.to_string_lossy().to_string())
+            .is_ok());
+        assert!(document_intake
+            .authorized(added_after_startup.to_string_lossy().to_string())
+            .is_err());
 
         std::fs::remove_dir_all(test_directory).expect("test directory should be removed");
     }
@@ -718,8 +750,12 @@ mod tests {
 }
 
 #[command]
-pub fn inspect_pdf_editing(bytes: Vec<u8>) -> Option<String> {
-    crate::pdf_save::editing_status(&bytes)
+pub async fn inspect_pdf_editing(
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
+) -> Result<Option<String>, String> {
+    let source = writer.source(&source_token)?;
+    Ok(source.editing_status().map(str::to_owned))
 }
 
 #[command]
@@ -764,14 +800,19 @@ pub fn write_pdf_destination(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
     document_intake: State<'_, DocumentIntake>,
-    token: String,
-    bytes: Vec<u8>,
-    source_token: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        token: String,
+        source_token: String,
+    }
     if window.label() != "main" {
         return Err("Only the main reader can save PDFs".into());
     }
-    let (path, reopened) = writer.write_destination(&token, &source_token, &bytes)?;
+    let (args, bytes) = crate::byte_command::parse::<Args>(&request)?;
+    let (path, reopened) = writer.write_destination(&args.token, &args.source_token, &bytes)?;
     document_intake.authorize([path]);
     Ok(tauri::ipc::Response::new(reopened))
 }
@@ -781,14 +822,18 @@ pub fn capture_pdf_source(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
     document_intake: State<'_, DocumentIntake>,
-    path: String,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        path: String,
+    }
     if window.label() != "main" {
         return Err("Only the main reader can save PDFs".into());
     }
+    let (Args { path }, bytes) = crate::byte_command::parse(&request)?;
     // Intake authorization is required independently of the bytes supplied by the renderer.
-    document_intake.read(path.clone())?;
+    document_intake.authorized(path.clone())?;
     writer.capture_source(std::path::Path::new(&path), &bytes)
 }
 
@@ -809,12 +854,16 @@ pub fn release_pdf_source(
 pub fn write_original_pdf(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
-    token: String,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        token: String,
+    }
     if window.label() != "main" {
         return Err("Only the main reader can save PDFs".into());
     }
+    let (Args { token }, bytes) = crate::byte_command::parse(&request)?;
     Ok(tauri::ipc::Response::new(
         writer.write_original(&token, &bytes)?,
     ))
@@ -892,10 +941,15 @@ fn actual_size_zoom_from_dimensions(points: (f64, f64), millimeters: (f64, f64))
 pub async fn print_pdf(
     app: AppHandle,
     window: tauri::WebviewWindow,
-    bytes: Vec<u8>,
-    title: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        title: String,
+    }
     require_main_reader(&window)?;
+    let (Args { title }, bytes) = crate::byte_command::parse(&request)?;
+    let bytes = bytes.to_vec();
     #[cfg(target_os = "macos")]
     {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -919,8 +973,9 @@ pub async fn print_pdf(
 #[command]
 pub fn prepare_pdf_save(
     window: tauri::WebviewWindow,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
     require_main_reader(&window)?;
+    let (_, bytes) = crate::byte_command::parse::<serde::de::IgnoredAny>(&request)?;
     crate::pdf_save::prepare_save(&bytes).map(tauri::ipc::Response::new)
 }

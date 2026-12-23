@@ -1,29 +1,29 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { NativePdfSaveAdapter, PdfSaveDestination } from '../reader/native-pdf-editing';
-import { bytesFromNativeResponse } from './native-bytes';
+import { bytesFromNativeResponse, invokeWithBytes } from './native-bytes';
+import { readNativePdf } from './pdf-source';
 
-export const inspectNativePdfEditing = (bytes: Uint8Array): Promise<string | null> =>
-  invoke('inspect_pdf_editing', { bytes: Array.from(bytes) });
+export const inspectNativePdfEditing = async (
+  sourceToken: string | undefined,
+): Promise<string | null> => {
+  if (!sourceToken) throw new Error('Native editing safety inspection needs a native read');
+  return invoke<string | null>('inspect_pdf_editing', { sourceToken });
+};
 
 export const nativePdfSaveAdapter: NativePdfSaveAdapter = {
   async prepareBytes(bytes) {
     return bytesFromNativeResponse(
-      await invoke('prepare_pdf_save', { bytes: Array.from(bytes) }),
+      await invokeWithBytes('prepare_pdf_save', bytes),
       'Invalid prepared native PDF response',
     );
   },
   captureSource: (filePath, bytes) =>
-    invoke('capture_pdf_source', { path: filePath, bytes: Array.from(bytes) }),
+    invokeWithBytes('capture_pdf_source', bytes, { path: filePath }),
   releaseSource: (token) => invoke('release_pdf_source', { token }),
-  async readSource(filePath) {
-    return bytesFromNativeResponse(
-      await invoke('read_pdf_file', { path: filePath }),
-      'Invalid native PDF read response',
-    );
-  },
+  readSource: (filePath) => readNativePdf(filePath),
   async writeOriginal(token, bytes) {
     return bytesFromNativeResponse(
-      await invoke('write_original_pdf', { token, bytes: Array.from(bytes) }),
+      await invokeWithBytes('write_original_pdf', bytes, { token }),
       'Invalid native PDF write response',
     );
   },
@@ -31,9 +31,8 @@ export const nativePdfSaveAdapter: NativePdfSaveAdapter = {
     invoke<PdfSaveDestination | null>('choose_pdf_save_destination', { title }),
   async writeDestination(destination, bytes, sourceToken) {
     return bytesFromNativeResponse(
-      await invoke('write_pdf_destination', {
+      await invokeWithBytes('write_pdf_destination', bytes, {
         token: destination.token,
-        bytes: Array.from(bytes),
         sourceToken,
       }),
       'Invalid native PDF write response',

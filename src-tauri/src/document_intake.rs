@@ -82,7 +82,8 @@ impl DocumentIntake {
         }
     }
 
-    pub(crate) fn read(&self, path: String) -> Result<Vec<u8>, String> {
+    /// Returns the canonical path of an authorized Document, or why it may not be read.
+    pub(crate) fn authorized(&self, path: String) -> Result<PathBuf, String> {
         let document = DocumentPath::canonicalize(PathBuf::from(path))?;
         let is_authorized = self
             .authorized_documents
@@ -92,8 +93,7 @@ impl DocumentIntake {
         if !is_authorized {
             return Err("Document path is not authorized for reading".to_string());
         }
-
-        std::fs::read(document.0).map_err(|error| format!("Failed to read file: {error}"))
+        Ok(document.0)
     }
 
     pub(crate) fn validate(&self, path: String) -> Result<String, String> {

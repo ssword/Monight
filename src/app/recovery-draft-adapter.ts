@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { RecoveryDraftAdapter, RecoveryDraftInspection } from '../reader/recovery-drafts';
-import { bytesFromNativeResponse } from './native-bytes';
+import { bytesFromNativeResponse, invokeWithBytes } from './native-bytes';
 
 interface NativeDraftMetadata {
   readonly documentPath: string;
@@ -22,10 +22,10 @@ const asBytes = (response: unknown): Uint8Array =>
   bytesFromNativeResponse(response, 'Invalid Recovery Draft response');
 
 export const nativeRecoveryDraftAdapter: RecoveryDraftAdapter = {
-  async inspect(documentPath, sourceBytes): Promise<RecoveryDraftInspection> {
+  async inspect(documentPath, sourceToken): Promise<RecoveryDraftInspection> {
+    if (!sourceToken) throw new Error('Recovery Draft inspection needs a native read');
     const inspection = await invoke<NativeDraftInspection>('inspect_recovery_draft', {
-      documentPath,
-      sourceBytes: Array.from(sourceBytes),
+      sourceToken,
     });
     if (inspection.status !== 'available') return inspection;
     const response = await invoke('read_recovery_draft', {
@@ -38,24 +38,17 @@ export const nativeRecoveryDraftAdapter: RecoveryDraftAdapter = {
       draft: { ...inspection.draft, bytes: asBytes(response) },
     };
   },
-  write: (draft) =>
-    invoke('write_recovery_draft', {
-      draft: { ...draft, bytes: Array.from(draft.bytes) },
-    }),
-  repairAfterWrite: async (repair) =>
-    invoke('repair_recovery_draft_after_write', {
-      repair: {
-        ...repair,
-        sourceBytes: Array.from(repair.sourceBytes),
-        draftBytes: Array.from(repair.draftBytes),
-      },
-    }),
-  reconcile: async (reconciliation) =>
-    invoke('reconcile_recovery_draft', {
-      reconciliation: {
-        ...reconciliation,
-        sourceBytes: Array.from(reconciliation.sourceBytes),
-      },
-    }),
+  write: ({ bytes, ...draft }) => invokeWithBytes('write_recovery_draft', bytes, draft),
+  repairAfterWrite: async ({ sourceBytes, draftBytes, ...repair }) => {
+    const body = new Uint8Array(sourceBytes.length + draftBytes.length);
+    body.set(sourceBytes);
+    body.set(draftBytes, sourceBytes.length);
+    return invokeWithBytes('repair_recovery_draft_after_write', body, {
+      ...repair,
+      sourceLength: sourceBytes.length,
+    });
+  },
+  reconcile: async ({ sourceBytes, ...reconciliation }) =>
+    invokeWithBytes('reconcile_recovery_draft', sourceBytes, reconciliation),
   remove: (documentPath) => invoke('remove_recovery_draft', { documentPath }),
 };

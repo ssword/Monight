@@ -1,3 +1,5 @@
+import type { PdfRead } from './pdf-source';
+
 declare const annotationDisplayNameBrand: unique symbol;
 
 export type AnnotationDisplayName = string & {
@@ -61,7 +63,7 @@ export interface NativePdfSaveAdapter {
   prepareBytes?(bytes: Uint8Array): Promise<Uint8Array>;
   captureSource?(filePath: string, bytes: Uint8Array): Promise<string>;
   releaseSource?(token: string): Promise<void>;
-  readSource?(filePath: string): Promise<Uint8Array>;
+  readSource?(filePath: string): Promise<PdfRead>;
   writeOriginal?(token: string, bytes: Uint8Array): Promise<Uint8Array>;
   chooseDestination(title: string): Promise<PdfSaveDestination | null>;
   /** Writes a selected destination with version checks, then reads it back from disk. */

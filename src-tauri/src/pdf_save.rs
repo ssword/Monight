@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -20,7 +20,54 @@ pub struct SaveDestination {
 struct FileVersion {
     identity: same_file::Handle,
     modified: std::time::SystemTime,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
+    findings: Arc<Findings>,
+}
+
+/// What the open-time checks find in a read's bytes, each worked out at most once.
+#[derive(Default)]
+struct Findings {
+    source_version: OnceLock<String>,
+    editing_status: OnceLock<Option<String>>,
+}
+
+impl Findings {
+    fn source_version(&self, bytes: &[u8]) -> &str {
+        self.source_version
+            .get_or_init(|| crate::recovery_drafts::version(bytes))
+    }
+    fn editing_status(&self, bytes: &[u8]) -> Option<&str> {
+        self.editing_status
+            .get_or_init(|| editing_status(bytes))
+            .as_deref()
+    }
+}
+
+/// A source Document as it was read. Its findings wait for the work that registering the
+/// source started, or do it now.
+pub struct SourceRead {
+    pub path: PathBuf,
+    pub bytes: Arc<Vec<u8>>,
+    findings: Arc<Findings>,
+}
+
+impl SourceRead {
+    #[cfg(test)]
+    pub(crate) fn of(path: &str, bytes: &[u8]) -> Self {
+        Self {
+            path: path.into(),
+            bytes: Arc::new(bytes.to_vec()),
+            findings: Arc::default(),
+        }
+    }
+    /// Names these bytes for Recovery Drafts.
+    pub fn source_version(&self) -> &str {
+        self.findings.source_version(&self.bytes)
+    }
+    /// Why these bytes may not be edited, if they may not.
+    pub fn editing_status(&self) -> Option<&str> {
+        self.findings.editing_status(&self.bytes)
+    }
 }
 
 impl FileVersion {
@@ -46,7 +93,8 @@ impl FileVersion {
         let version = Self {
             identity: same_file::Handle::from_file(file).map_err(|e| e.to_string())?,
             modified: after.modified().map_err(|e| e.to_string())?,
-            bytes,
+            bytes: Arc::new(bytes),
+            findings: Arc::default(),
         };
         let current =
             same_file::Handle::from_path(path).map_err(|e| format!("File conflict: {e}"))?;
@@ -101,14 +149,46 @@ impl PdfSave {
         }
     }
     pub fn capture_source(&self, path: &Path, bytes: &[u8]) -> Result<String, String> {
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let version = FileVersion::read(&path)?;
-        if version.bytes != bytes {
+        if version.bytes.as_slice() != bytes {
             return Err("File conflict: source changed while opening; reload the Document".into());
         }
+        self.register(path, version)
+    }
+    /// Reads a canonical Document path and keeps that read as a source, so the webview can
+    /// refer to its bytes by token instead of sending them back.
+    pub fn open_source(&self, path: &Path) -> Result<String, String> {
+        let version = FileVersion::read(path)?;
+        self.register(path.to_path_buf(), version)
+    }
+    pub fn source(&self, token: &str) -> Result<SourceRead, String> {
+        let state = self.state.lock().map_err(|e| e.to_string())?;
+        let source = state
+            .sources
+            .get(token)
+            .ok_or("Source Document is no longer authorized")?;
+        Ok(SourceRead {
+            path: source.path.clone(),
+            bytes: source.version.bytes.clone(),
+            findings: source.version.findings.clone(),
+        })
+    }
+    /// Starts the open-time checks' work on the read while the webview still receives its
+    /// bytes, so the checks find their answers ready.
+    fn register(&self, path: PathBuf, version: FileVersion) -> Result<String, String> {
+        let (bytes, findings) = (version.bytes.clone(), version.findings.clone());
+        // If no thread can start, the checks do the work instead.
+        let _ = std::thread::Builder::new()
+            .name("source-findings".into())
+            .spawn(move || {
+                findings.editing_status(&bytes);
+                findings.source_version(&bytes);
+            });
         let token = self.next.fetch_add(1, Ordering::Relaxed).to_string();
-        state
+        self.state
+            .lock()
+            .map_err(|e| e.to_string())?
             .sources
             .insert(token.clone(), Source { path, version });
         Ok(token)
@@ -180,7 +260,7 @@ impl PdfSave {
             #[cfg(test)]
             self.write_hook,
         )?;
-        let reopened = version.bytes.clone();
+        let reopened = version.bytes.to_vec();
         state.sources.get_mut(token).unwrap().version = version;
         Ok(reopened)
     }
@@ -250,7 +330,7 @@ impl PdfSave {
             #[cfg(test)]
             hook,
         )?;
-        Ok((destination.path, reopened.bytes))
+        Ok((destination.path, Arc::unwrap_or_clone(reopened.bytes)))
     }
 }
 
@@ -335,7 +415,7 @@ fn write_pdf(
         .and_then(|dir| dir.sync_all())
         .map_err(|e| format!("PDF completion uncertain; edits retained: {e}"))?;
     let reopened = FileVersion::read(path)?;
-    if reopened.bytes != bytes {
+    if reopened.bytes.as_slice() != bytes {
         return Err("File conflict: destination changed during save; edits retained".into());
     }
     if let Some(backup) = backup {
@@ -860,6 +940,32 @@ fn verify_preservation(original: &[u8], bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_opened_source_is_checked_before_anyone_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        std::fs::write(&path, pdf()).unwrap();
+        let writer = PdfSave::default();
+
+        let source = writer.source(&writer.open_source(&path).unwrap()).unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while source.findings.source_version.get().is_none()
+            || source.findings.editing_status.get().is_none()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read was never checked"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            source.source_version(),
+            crate::recovery_drafts::version(&pdf())
+        );
+        assert_eq!(source.editing_status(), None);
+    }
+
     fn pdf() -> Vec<u8> {
         use lopdf::{dictionary, Document, Object, Stream};
         let mut doc = Document::with_version("1.7");

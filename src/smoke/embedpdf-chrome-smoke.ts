@@ -180,10 +180,17 @@ function handleCommand(cmd: string, rawArgs: unknown): unknown {
       if (!files.has(path)) throw new Error(`No such PDF: ${path}`);
       return { canonicalPath: path, title: path.split('/').pop() };
     }
-    case 'read_pdf_file': {
+    case 'open_pdf_source': {
       const path = String(args.path);
+      if (!files.has(path) && !saved.has(path)) throw new Error(`No such PDF: ${path}`);
+      const token = `source-${sources.size + 1}`;
+      sources.set(token, path);
+      return token;
+    }
+    case 'read_pdf_source': {
+      const path = sources.get(String(args.sourceToken)) ?? '';
       const bytes = saved.get(path) ?? files.get(path);
-      if (!bytes) throw new Error(`No such PDF: ${path}`);
+      if (!bytes) throw new Error(`No such PDF source: ${String(args.sourceToken)}`);
       return Array.from(bytes);
     }
     case 'inspect_pdf_editing':
@@ -246,6 +253,16 @@ async function mountReader(): Promise<void> {
   }
   mockWindows('main');
   mockIPC(handleCommand, { shouldMockEvents: true });
+  // mockIPC drops invoke options, so read a byte command's header arguments here, as Rust does.
+  type Invoke = (cmd: string, args?: unknown, options?: { headers?: HeadersInit }) => unknown;
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } })
+    .__TAURI_INTERNALS__;
+  const mockedInvoke = internals.invoke;
+  internals.invoke = (cmd, args, options) => {
+    const header = new Headers(options?.headers).get('Monight-Args');
+    if (!(args instanceof Uint8Array) || header === null) return mockedInvoke(cmd, args, options);
+    return mockedInvoke(cmd, { ...JSON.parse(decodeURIComponent(header)), bytes: args }, options);
+  };
   window.chromeSmoke = {
     invocations,
     errorToasts,

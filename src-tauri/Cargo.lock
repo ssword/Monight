@@ -2345,6 +2345,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-pdf-kit",
+ "percent-encoding",
  "same-file",
  "serde",
  "serde_json",

@@ -31,6 +31,7 @@ tempfile = "3"
 same-file = "1"
 lopdf = { version = "0.42.0", default-features = false }
 sha2 = "0.10"
+percent-encoding = "2"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "~2.3.0"
@@ -60,3 +61,8 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# SHA-256 names every source Document for Recovery Drafts. Optimized for size, it takes
+# 1.7 times as long to hash a large PDF.
+[profile.release.package.sha2]
+opt-level = 3
