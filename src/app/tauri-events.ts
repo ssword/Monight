@@ -31,6 +31,8 @@ interface TauriListenerContext {
   handleStartupExternalOpenPayloads: (payloads: readonly ExternalOpenPayload[]) => Promise<void>;
   reloadSettings: () => Promise<void>;
   clearReadingHistory: () => Promise<void>;
+  /** The Settings window cleared stored text. */
+  storedTextCleared: () => void;
   applyWindowAfterOpen: () => Promise<void>;
   updateTabBarVisibility: () => void;
   updatePrintMenuState: () => Promise<void>;
@@ -49,6 +51,7 @@ export async function setupTauriListeners({
   handleStartupExternalOpenPayloads,
   reloadSettings,
   clearReadingHistory,
+  storedTextCleared,
   applyWindowAfterOpen,
   updateTabBarVisibility,
   updatePrintMenuState,
@@ -183,6 +186,8 @@ export async function setupTauriListeners({
   await listen('clear-reading-history', async () => {
     await clearReadingHistory();
   });
+
+  await listen('stored-text-cleared', async () => storedTextCleared());
 
   // Listen for keybinds changed event from settings window
   await listen('keybinds-changed', async () => {

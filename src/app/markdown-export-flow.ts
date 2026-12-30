@@ -7,6 +7,8 @@ import type { DocumentQuery } from '../reader/document-queries';
 import type { MarkdownConversionError, MarkdownExportOutcome } from '../reader/markdown-rendition';
 import type { PageRangeResult } from '../reader/page-range';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
+import type { ConversionRecord } from './markdown-conversion-status';
+import { busyNotice, pagesLabel, problemsSummary } from './markdown-notices';
 import type { PagesToCheck } from './pages-to-check';
 
 export interface RangeRequest {
@@ -31,32 +33,24 @@ export interface MarkdownExportFlowOptions {
     readonly title: string;
     readonly pageCount: number;
   } | null;
-  readonly query: (filePath: string) => Pick<DocumentQuery, 'exportMarkdown'> | null | undefined;
+  readonly query: (
+    filePath: string,
+  ) =>
+    | (Pick<DocumentQuery, 'exportMarkdown'> & Partial<Pick<DocumentQuery, 'savedVersion'>>)
+    | null
+    | undefined;
   readonly requestRange: (request: RangeRequest) => Promise<RangeChoice>;
   /** Asks for the Document's password; null when the reader cancels. */
   readonly requestPassword: (request: PasswordRequest) => Promise<string | null>;
   readonly notify: (message: string, kind: 'info' | 'error') => void;
   /** Lists the pages worth checking; only called when there are some. */
   readonly showPagesToCheck: (list: PagesToCheck) => void;
+  /** Tells Convert All Pages which pages an export could not convert. */
+  readonly record?: (filePath: string, record: ConversionRecord) => void;
 }
 
-const pagesLabel = (count: number): string => `${count} ${count === 1 ? 'page' : 'pages'}`;
-
-function summary(outcome: MarkdownExportOutcome): string {
-  let text = `Exported ${pagesLabel(outcome.pageCount)} as Markdown.`;
-  const missing = outcome.notConverted;
-  if (missing.length > 0) {
-    const shown = missing.slice(0, 5).join(', ');
-    const more = missing.length > 5 ? ', …' : '';
-    text += ` ${pagesLabel(missing.length)} could not be converted (${missing.length === 1 ? 'page' : 'pages'} ${shown}${more}).`;
-  }
-  const doubtful = outcome.lowConfidence;
-  if (doubtful.length > 0) {
-    text += ` ${pagesLabel(doubtful.length)} may contain errors.`;
-  }
-  if (missing.length > 0 || doubtful.length > 0) text += ' See the list of pages to check.';
-  return text;
-}
+const summary = (outcome: MarkdownExportOutcome): string =>
+  `Exported ${pagesLabel(outcome.pageCount)} as Markdown.${problemsSummary(outcome)}`;
 
 export function createMarkdownExportFlow({
   coordinator,
@@ -66,12 +60,14 @@ export function createMarkdownExportFlow({
   requestPassword,
   notify,
   showPagesToCheck,
+  record,
 }: MarkdownExportFlowOptions): { start(): Promise<void> } {
   return {
     async start() {
       const target = activeDocument();
       if (!target) return;
       const baseName = target.title.replace(/\.pdf$/i, '');
+      let version: string | null = null;
       const started = coordinator.start<MarkdownExportOutcome | null>({
         kind: 'export',
         label: `Exporting ${target.title} as Markdown`,
@@ -84,6 +80,7 @@ export function createMarkdownExportFlow({
           });
           const documentQuery = query(target.filePath);
           if (!choice || signal.aborted || !documentQuery) return null;
+          version = documentQuery.savedVersion?.() ?? null;
           let counting = false;
           return documentQuery.exportMarkdown({
             fileName: `${baseName}.md`,
@@ -103,12 +100,16 @@ export function createMarkdownExportFlow({
         },
       });
       if (!started.accepted) {
-        notify('An export is already running. Wait for it or cancel it first.', 'info');
+        notify(busyNotice(started.activity), 'info');
         return;
       }
       const result = await started.result;
       if (result.status === 'completed') {
         if (result.value) {
+          if (version && !result.value.passwordProtected) {
+            const { notConverted } = result.value;
+            record?.(target.filePath, { version, notConverted, wholeDocument: false });
+          }
           notify(summary(result.value), 'info');
           if (result.value.notConverted.length > 0 || result.value.lowConfidence.length > 0) {
             showPagesToCheck({

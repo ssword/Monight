@@ -92,6 +92,7 @@ describe('Tauri drag and drop events', () => {
     handleStartupExternalOpenPayloads: vi.fn(async () => undefined),
     reloadSettings: vi.fn(async () => undefined),
     clearReadingHistory: vi.fn(async () => undefined),
+    storedTextCleared: vi.fn(),
     applyWindowAfterOpen: vi.fn(async () => undefined),
     updateTabBarVisibility: vi.fn(),
     updatePrintMenuState: vi.fn(async () => undefined),
@@ -99,6 +100,13 @@ describe('Tauri drag and drop events', () => {
     runReaderCommand: vi.fn(async () => true),
     smartZoom: vi.fn(),
     ...overrides,
+  });
+
+  it('passes on that the Settings window cleared stored text', async () => {
+    const storedTextCleared = vi.fn();
+    await setupTauriListeners(context({ storedTextCleared }));
+    await mocks.getListener('stored-text-cleared')?.();
+    expect(storedTextCleared).toHaveBeenCalledOnce();
   });
 
   it('uses the Tauri 2 drag/drop API and reads paths from the v2 payload', async () => {
