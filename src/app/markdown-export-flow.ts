@@ -5,8 +5,8 @@
  */
 import type { DocumentQuery } from '../reader/document-queries';
 import type { MarkdownConversionError, MarkdownExportOutcome } from '../reader/markdown-rendition';
-import type { PageRangeResult } from '../reader/page-range';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
+import type { MarkdownExportChoice } from './dialogs';
 import type { ConversionRecord } from './markdown-conversion-status';
 import { busyNotice, pagesLabel, problemsSummary } from './markdown-notices';
 import type { PagesToCheck } from './pages-to-check';
@@ -14,11 +14,13 @@ import type { PagesToCheck } from './pages-to-check';
 export interface RangeRequest {
   readonly pageCount: number;
   readonly fileName: string;
+  /** Whether the Document remembers recognizing every page; null when that can't be told. */
+  readonly recognizeAll: Promise<boolean | null>;
   readonly signal: AbortSignal;
 }
 
 /** The pages to convert (null: every page) and how many that is; null when dismissed. */
-export type RangeChoice = Extract<PageRangeResult, { ok: true }> | null;
+export type RangeChoice = MarkdownExportChoice | null;
 
 export interface PasswordRequest {
   readonly fileName: string;
@@ -36,7 +38,8 @@ export interface MarkdownExportFlowOptions {
   readonly query: (
     filePath: string,
   ) =>
-    | (Pick<DocumentQuery, 'exportMarkdown'> & Partial<Pick<DocumentQuery, 'savedVersion'>>)
+    | (Pick<DocumentQuery, 'exportMarkdown'> &
+        Partial<Pick<DocumentQuery, 'savedVersion' | 'rememberedRecognizeAll'>>)
     | null
     | undefined;
   readonly requestRange: (request: RangeRequest) => Promise<RangeChoice>;
@@ -73,9 +76,11 @@ export function createMarkdownExportFlow({
         label: `Exporting ${target.title} as Markdown`,
         documentPath: target.filePath,
         run: async ({ signal, begin, report }) => {
+          const remembered = query(target.filePath)?.rememberedRecognizeAll?.();
           const choice = await requestRange({
             pageCount: target.pageCount,
             fileName: target.title,
+            recognizeAll: remembered?.catch(() => null) ?? Promise.resolve(null),
             signal,
           });
           const documentQuery = query(target.filePath);
@@ -85,6 +90,7 @@ export function createMarkdownExportFlow({
           return documentQuery.exportMarkdown({
             fileName: `${baseName}.md`,
             ...(choice.pages ? { pages: choice.pages } : {}),
+            ...(choice.recognizeAll === undefined ? {} : { recognizeAll: choice.recognizeAll }),
             signal,
             requestPassword: (reason) =>
               requestPassword({ fileName: target.title, reason, signal }),

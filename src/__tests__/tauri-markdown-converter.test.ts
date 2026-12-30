@@ -116,6 +116,20 @@ describe('Tauri Markdown converter', () => {
       expect(stopped?.[1].exportId).toBe(started?.[1].exportId);
     });
 
+    it('tells an export the reader’s choice about recognizing every page, or that they made none', async () => {
+      const { create } = channelFactory();
+      const calls: Record<string, unknown>[] = [];
+      const converter = createTauriMarkdownConverter(async (command, args) => {
+        calls.push({ command, ...args });
+        return { pageCount: 1, notConverted: [], lowConfidence: [] } as never;
+      }, create);
+      await converter.exportMarkdown('s', 'd', { recognizeAll: false });
+      await converter.exportMarkdown('s', 'd');
+      await converter.recognizeAll('s');
+      expect(calls.map((call) => call['recognizeAll'])).toEqual([false, null, undefined]);
+      expect(calls[2]).toEqual({ command: 'markdown_recognize_all', sourceToken: 's' });
+    });
+
     it('does not start native work for a signal that is already aborted', async () => {
       const { create } = channelFactory();
       const invokeCommand = vi.fn();
