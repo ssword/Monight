@@ -20,8 +20,8 @@ jobs:
         include:
           - platform: macos
             os: macos-15
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            build_args: --bundles app,dmg --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin
+            build_args: --bundles app,dmg --target aarch64-apple-darwin
           - platform: windows
             os: windows-latest
             rust_targets: ""

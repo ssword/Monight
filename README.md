@@ -91,10 +91,13 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-The `Release` workflow creates a draft GitHub Release, builds the macOS universal DMG (Apple
-Silicon and Intel), Windows installers (`.exe` and `.msi`), and Linux packages (`.deb`, `.rpm`, and
+The `Release` workflow creates a draft GitHub Release, builds the macOS DMG for Apple Silicon
+Macs, Windows installers (`.exe` and `.msi`), and Linux packages (`.deb`, `.rpm`, and
 `.AppImage`), and uploads them to it. The release is published only after every platform succeeds;
 if one fails, it stays a draft so the failed job can be re-run.
+
+Monight on Mac requires an Apple Silicon Mac running macOS 14 or later. Intel Macs and older macOS
+versions are not supported.
 
 Builds are not code-signed. macOS uses ad hoc signing, so users may need to approve the app in
 macOS Privacy & Security, and Windows may show a SmartScreen warning. Configure Apple Developer ID

@@ -22,7 +22,8 @@ describe('tagged release workflow', () => {
     expect(workflow).toContain('macos-15');
     expect(workflow).toContain('windows-latest');
     expect(workflow).toContain('ubuntu-24.04');
-    expect(workflow).toContain('--bundles dmg --target universal-apple-darwin');
+    expect(workflow).toContain('--bundles dmg --target aarch64-apple-darwin');
+    expect(workflow).not.toMatch(/universal-apple-darwin|x86_64-apple-darwin/);
     expect(workflow).toContain('--bundles nsis,msi');
     expect(workflow).toContain('--bundles deb,rpm,appimage');
     expect(workflow).toContain('uses: tauri-apps/tauri-action@v1');
