@@ -30,11 +30,63 @@ fn markdown_store(app: &AppHandle) -> Result<crate::markdown_store::Store, Strin
 }
 
 fn require_main_reader(window: &tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() == "main" {
+    require_main_reader_label(window.label())
+}
+
+fn require_main_reader_label(label: &str) -> Result<(), String> {
+    if label == "main" {
         Ok(())
     } else {
         Err("Only the main reader can use this command".into())
     }
+}
+
+/// Settings may read the stored text's totals and clear it, and nothing else of it. Anyone else
+/// may not, the main reader included: it has no use for either.
+fn require_settings_window(label: &str) -> Result<(), String> {
+    if label == "settings" {
+        Ok(())
+    } else {
+        Err("Only the Settings window can use this command".into())
+    }
+}
+
+/// How much text is stored and for how many Documents. Never the text.
+#[command]
+pub async fn stored_text_usage(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<crate::markdown_store::Usage, String> {
+    require_settings_window(window.label())?;
+    let store = markdown_store(&app)?;
+    tauri::async_runtime::spawn_blocking(move || store.usage())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Removes all stored text, and the choices remembered for Documents. A conversion running at
+/// the time carries on.
+#[command]
+pub async fn clear_stored_text(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    require_settings_window(window.label())?;
+    let store = markdown_store(&app)?;
+    tauri::async_runtime::spawn_blocking(move || store.clear())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Deletes stored text unused for 90 days, once after launch, without delaying anything.
+pub fn expire_stored_text_later(app: &AppHandle) {
+    let Ok(store) = markdown_store(app) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("expire-stored-text".into())
+        .spawn(move || {
+            // Let the window open and the first Document load first.
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            store.expire();
+        });
 }
 
 #[command]
@@ -485,6 +537,48 @@ pub fn validate_open_path(
 mod tests {
     use super::*;
     use crate::test_support::fixture_path;
+
+    #[test]
+    fn only_the_settings_window_may_read_totals_or_clear_stored_text() {
+        assert!(require_settings_window("settings").is_ok());
+        for label in ["main", "", "Settings", "settings-2", "other"] {
+            assert!(require_settings_window(label).is_err(), "{label}");
+        }
+    }
+
+    #[test]
+    fn the_settings_window_cannot_read_stored_text() {
+        for label in ["settings", "other"] {
+            assert!(require_main_reader_label(label).is_err(), "{label}");
+        }
+        assert!(require_main_reader_label("main").is_ok());
+        // Every command that converts, exports or reads Markdown checks for the main reader.
+        let source = include_str!("commands.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let mut checked = 0;
+        for command in production.split("#[command]").skip(1) {
+            let name = command
+                .split("fn ")
+                .nth(1)
+                .and_then(|rest| rest.split('(').next())
+                .unwrap()
+                .trim();
+            let body = command.split("\n}\n").next().unwrap();
+            let is_store_totals = matches!(name, "stored_text_usage" | "clear_stored_text");
+            if name.contains("markdown") && !is_store_totals {
+                checked += 1;
+                assert!(
+                    body.contains("require_main_reader"),
+                    "{name} must be for the main reader only"
+                );
+            }
+            if is_store_totals {
+                assert!(body.contains("require_settings_window"), "{name}");
+                assert!(!body.contains("markdown_rendition"), "{name} reads no Markdown");
+            }
+        }
+        assert!(checked >= 4, "found {checked} Markdown commands");
+    }
 
     #[test]
     fn a_cancel_that_arrives_before_the_export_registers_still_stops_it() {
