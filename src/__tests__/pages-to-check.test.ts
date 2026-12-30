@@ -150,11 +150,29 @@ describe('Pages to check', () => {
     expect(buttons()).toEqual(['Page 8']);
   });
 
-  it('keeps an earlier list when a later export has nothing to check', () => {
+  it('keeps the list of another Document when an export has nothing to check', () => {
     const { view } = setup();
     view.show(list([], [3]));
-    view.show(list([], []));
+    view.show({ ...list([], []), filePath: '/docs/other.pdf', title: 'other.pdf' });
     expect(root().hidden).toBe(false);
     expect(buttons()).toEqual(['Page 3']);
+  });
+
+  it('takes down the list of a Document whose new export has nothing to check', () => {
+    const { view, restoreFocus } = setup();
+    view.show(list([], [3]));
+    view.show(list([], []));
+    expect(root().hidden).toBe(true);
+    expect(root().querySelector('ul')).toBeNull();
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('puts focus back to the reader when the list it held is taken down', () => {
+    const { view, restoreFocus } = setup();
+    view.show(list([], [3]));
+    root().querySelector<HTMLButtonElement>('ul button')?.focus();
+    view.show(list([], []));
+    expect(root().hidden).toBe(true);
+    expect(restoreFocus).toHaveBeenCalled();
   });
 });

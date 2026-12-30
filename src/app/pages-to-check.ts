@@ -82,7 +82,9 @@ export function mountPagesToCheck({
   const note = root?.querySelector<HTMLElement>('.pages-to-check-note');
   if (!root || !heading || !groups || !close) return null;
 
+  let shownFor: string | null = null;
   const dismiss = () => {
+    shownFor = null;
     const hadFocus = root.contains(document.activeElement);
     root.hidden = true;
     groups.replaceChildren();
@@ -98,8 +100,13 @@ export function mountPagesToCheck({
   root.addEventListener('keydown', handleKey);
   return {
     show(list) {
-      // Nothing to check: no card, and an earlier list stays until the reader dismisses it.
-      if (list.failed.length === 0 && list.lowConfidence.length === 0) return;
+      if (list.failed.length === 0 && list.lowConfidence.length === 0) {
+        // Nothing to check: no card. An export of the Document the card describes makes that
+        // list untrue, so it goes; the list of another Document stays until dismissed.
+        if (shownFor === list.filePath) dismiss();
+        return;
+      }
+      shownFor = list.filePath;
       heading.textContent = `Pages to check in ${list.title}`;
       if (note) {
         const missing =

@@ -348,12 +348,11 @@ fn each_page_arrives_as_it_finishes() {
 }
 
 #[test]
-fn the_time_allowed_grows_with_the_pages_to_recognize() {
-    assert!(Limits::OCR.wall_seconds_for(100) >= Limits::OCR.wall_seconds_for(1) + 99 * 30);
-    assert_eq!(
-        Limits::TEXT_LAYER.wall_seconds_for(100),
-        Limits::TEXT_LAYER.wall_seconds
-    );
+fn every_page_gets_its_own_generous_allowance_and_text_extraction_keeps_one_total() {
+    // A dense scan read five times takes about two minutes on the machine measured.
+    assert!(Limits::OCR.per_page_seconds >= 5 * 120);
+    assert!(Limits::OCR.per_page_cpu_seconds >= Limits::OCR.per_page_seconds);
+    assert_eq!(Limits::TEXT_LAYER.per_page_seconds, 0);
 }
 
 #[cfg(debug_assertions)]
@@ -371,7 +370,7 @@ mod limits {
     }
 
     #[test]
-    fn a_base_allowance_too_short_for_the_job_is_extended_per_page() {
+    fn a_base_allowance_too_short_for_the_pages_does_not_matter_once_each_has_its_own() {
         let limits = Limits {
             wall_seconds: 1,
             per_page_seconds: 60,
@@ -805,4 +804,193 @@ fn small_print_on_an_a4_scan_is_read_in_full() {
         assert!(!line.is_empty());
     }
     assert!(page.confidence.unwrap() >= LOW_CONFIDENCE);
+}
+
+/// A page that stops the helper, or runs past its own time, fails alone. The helper names the
+/// page it is about to recognize, so the app knows which one it was.
+#[cfg(debug_assertions)]
+mod stopped_pages {
+    use super::*;
+    use monight_lib::markdown_rendition::{CancelToken, Control, ConvertError, Password};
+
+    fn with_hook(hook: &str, pdf: &[u8]) -> Result<Rendition, ConvertError> {
+        recognizing().convert_with_test_hook(pdf, Limits::OCR, hook)
+    }
+
+    fn statuses(rendition: &Rendition) -> Vec<PageStatus> {
+        rendition.pages.iter().map(|p| p.status).collect()
+    }
+
+    #[test]
+    fn a_page_that_stops_the_helper_fails_alone_and_the_others_are_recognized() {
+        let rendition = with_hook("abortAtPage=2", &fixture("scanned-statement.pdf")).unwrap();
+        assert_eq!(
+            statuses(&rendition),
+            [
+                PageStatus::Converted,
+                PageStatus::Failed,
+                PageStatus::Converted
+            ]
+        );
+        assert_eq!(page(&rendition, 3).source, Some(PageSource::RecognizedText));
+        assert!(rendition.ocr.is_some());
+        assert!(rendition.converter.starts_with("pdf-inspector"));
+        assert_eq!(rendition.page_count, 3);
+        assert_eq!(rendition.not_converted_pages(), vec![2]);
+    }
+
+    #[test]
+    fn a_first_page_that_stops_the_helper_fails_alone() {
+        let rendition = with_hook("abortAtPage=1", &fixture("scanned-statement.pdf")).unwrap();
+        assert_eq!(
+            statuses(&rendition),
+            [
+                PageStatus::Failed,
+                PageStatus::Converted,
+                PageStatus::Converted
+            ]
+        );
+    }
+
+    #[test]
+    fn a_helper_that_stops_on_every_page_is_still_a_failed_conversion() {
+        let error = with_hook("abortAtPage=all", &fixture("scanned-orientations.pdf")).unwrap_err();
+        assert_eq!(error, ConvertError::Crashed);
+    }
+
+    #[test]
+    fn a_crash_before_any_page_is_announced_still_fails_the_request() {
+        let error = with_hook("abort", &fixture("scanned-statement.pdf")).unwrap_err();
+        assert_eq!(error, ConvertError::Crashed);
+    }
+
+    fn tight() -> Converter {
+        require_runtime();
+        Converter::new(helper()).recognizing().with_limits(Limits {
+            wall_seconds: 60,
+            per_page_seconds: 25,
+            ..Limits::OCR
+        })
+    }
+
+    #[test]
+    fn a_page_that_runs_out_its_own_time_fails_alone_and_the_rest_continue() {
+        let started = std::time::Instant::now();
+        let rendition = tight()
+            .convert_with_test_hook(
+                &fixture("scanned-statement.pdf"),
+                Limits::OCR,
+                "spinAtPage=2",
+            )
+            .unwrap();
+        assert_eq!(
+            statuses(&rendition),
+            [
+                PageStatus::Converted,
+                PageStatus::Failed,
+                PageStatus::Converted
+            ]
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(120));
+    }
+
+    #[test]
+    fn the_first_allowance_still_covers_opening_and_reading_the_text() {
+        let limits = Limits {
+            wall_seconds: 1,
+            per_page_seconds: 60,
+            ..Limits::OCR
+        };
+        let rendition = recognizing()
+            .with_limits(limits)
+            .convert(&fixture("scanned-statement.pdf"), None, Limits::OCR)
+            .unwrap();
+        assert!(statuses(&rendition)
+            .iter()
+            .all(|s| *s == PageStatus::Converted));
+    }
+
+    #[test]
+    fn the_cpu_limit_moves_with_the_pages_so_a_long_document_is_not_ended_by_it() {
+        // Two CPU seconds cover opening the PDF; each page recognized afterwards uses more than
+        // that, and the whole run uses several times that.
+        let limits = Limits {
+            cpu_seconds: 2,
+            per_page_cpu_seconds: 600,
+            ..Limits::OCR
+        };
+        let rendition = recognizing()
+            .with_limits(limits)
+            .convert(&fixture("scanned-statement.pdf"), None, Limits::OCR)
+            .unwrap();
+        assert!(statuses(&rendition)
+            .iter()
+            .all(|s| *s == PageStatus::Converted));
+    }
+
+    #[test]
+    fn cancelling_while_a_page_is_stuck_is_prompt() {
+        let token = CancelToken::default();
+        let canceller = token.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let error = tight()
+            .convert_with_test_hook_controlled(
+                &fixture("scanned-statement.pdf"),
+                Limits::OCR,
+                "spinAtPage=2",
+                &Control::new(token),
+            )
+            .unwrap_err();
+        assert_eq!(error, ConvertError::Cancelled);
+        assert!(started.elapsed() < std::time::Duration::from_secs(12));
+    }
+
+    fn encrypted_statement() -> Vec<u8> {
+        use lopdf_helper::{Document, EncryptionState, EncryptionVersion, Permissions};
+        let mut document = Document::load_mem(&fixture("scanned-statement.pdf")).unwrap();
+        let id = lopdf_helper::Object::string_literal(b"0123456789abcdef".to_vec());
+        document.trailer.set("ID", vec![id.clone(), id]);
+        let state = EncryptionState::try_from(EncryptionVersion::V2 {
+            document: &document,
+            owner_password: "owner-secret",
+            user_password: "monight-test-password",
+            key_length: 128,
+            permissions: Permissions::all(),
+        })
+        .unwrap();
+        document.encrypt(&state).unwrap();
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_password_protected_scan_survives_a_restart_with_the_password() {
+        let control = Control::new(CancelToken::default())
+            .with_password(Password::new("monight-test-password"));
+        let rendition = recognizing()
+            .convert_with_test_hook_controlled(
+                &encrypted_statement(),
+                Limits::OCR,
+                "abortAtPage=2",
+                &control,
+            )
+            .unwrap();
+        assert_eq!(
+            statuses(&rendition),
+            [
+                PageStatus::Converted,
+                PageStatus::Failed,
+                PageStatus::Converted
+            ]
+        );
+        assert!(rendition.password_protected);
+        assert!(rendition.encrypted);
+        assert!(rendition.ocr.is_some());
+        assert!(page(&rendition, 3).markdown.contains("Harbour Account"));
+    }
 }
