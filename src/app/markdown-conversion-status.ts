@@ -49,6 +49,8 @@ export interface MarkdownConversionStatus {
   record(filePath: string, record: ConversionRecord): void;
   /** A run on everything left crashed or ran too long, without saying on which pages. */
   recordStopped(filePath: string): void;
+  /** Pages of this Document may have been stored since it was asked about. */
+  invalidate(filePath: string): void;
   /** Stored text was cleared (the Settings window): no remembered answer holds. */
   storedTextCleared(): void;
   documentsChanged(openDocumentPaths: readonly string[]): void;
@@ -190,6 +192,11 @@ export function createMarkdownConversionStatus({
     },
     recordStopped(filePath) {
       entryFor(filePath).stopped = true;
+      update();
+    },
+    invalidate(filePath) {
+      const entry = entries.get(filePath);
+      if (entry) invalidate(entry);
       update();
     },
     storedTextCleared() {

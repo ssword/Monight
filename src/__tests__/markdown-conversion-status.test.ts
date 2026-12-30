@@ -51,6 +51,20 @@ function setup() {
 }
 
 describe('whether there are pages left to convert', () => {
+  it('asks again after automatic conversion may have stored pages', async () => {
+    vi.useFakeTimers();
+    const { status, asked, documents, show, settle } = setup();
+    show('/a.pdf');
+    await settle();
+    const document = documents.get('/a.pdf');
+    if (document) document.missing = [];
+    status.invalidate('/a.pdf');
+    expect(status.current()).toEqual({ status: 'remaining' });
+    await settle();
+    expect(asked).toEqual(['/a.pdf', '/a.pdf']);
+    expect(status.current()).toEqual({ status: 'complete' });
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
   });

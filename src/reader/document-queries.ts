@@ -1,6 +1,7 @@
 import { awaitAbortableWork } from '../lib/abortable-work';
 import type { PdfOutlineItem, PdfSearchMatch, SearchProgress } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
+import type { AutomaticRequest } from './automatic-conversion';
 import type {
   DocumentContent,
   DocumentContentMetadata,
@@ -107,6 +108,8 @@ export interface DocumentQuery {
   convertMarkdown(
     options?: MarkdownConversionOptions & DocumentQueryOptions,
   ): Promise<MarkdownConversionOutcome | null>;
+  /** The Rendition coordinator's unasked conversion of the saved file. Returns no text. */
+  convertMarkdownAutomatically(request: AutomaticRequest): Promise<void>;
   /**
    * Asks where to save, then writes the saved Document's Markdown Rendition there. A
    * Document-scoped effect like printing: it never changes settled state or the PDF.
@@ -238,6 +241,11 @@ export function createDocumentQuery({
       return cancelled(options)
         ? null
         : { pageCount: missing.pageCount, missingPages: [...missing.missingPages] };
+    },
+    async convertMarkdownAutomatically(request) {
+      const sourceToken = runtime.saveSource;
+      if (!isCurrent() || !markdownConverter || !sourceToken) return;
+      await markdownConverter.convertAutomatically(sourceToken, request);
     },
     async convertMarkdown(options = {}) {
       const sourceToken = runtime.saveSource;

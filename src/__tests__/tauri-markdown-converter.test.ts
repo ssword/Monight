@@ -164,4 +164,33 @@ describe('Tauri Markdown converter', () => {
       code: 'incorrectPassword',
     });
   });
+
+  it('converts automatically by id, stopping after the page or at once', async () => {
+    const calls: [string, Record<string, unknown>][] = [];
+    let finish: () => void = () => undefined;
+    const converter = createTauriMarkdownConverter(async (command, args) => {
+      calls.push([command, args ?? {}]);
+      if (command !== 'convert_markdown_automatically') return true as never;
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      }) as never;
+    });
+    const stop = new AbortController();
+    const pause = new AbortController();
+    const running = converter.convertAutomatically('s', {
+      firstPages: 50,
+      signal: stop.signal,
+      pause: pause.signal,
+    });
+    pause.abort();
+    stop.abort();
+    finish();
+    await running;
+    const exportId = calls[0]?.[1].exportId;
+    expect(calls).toEqual([
+      ['convert_markdown_automatically', { sourceToken: 's', firstPages: 50, exportId }],
+      ['pause_markdown_conversion', { exportId }],
+      ['cancel_markdown_export', { exportId }],
+    ]);
+  });
 });
