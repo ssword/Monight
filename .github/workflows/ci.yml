@@ -70,6 +70,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Set up Rust and Tauri system dependencies
         uses: ./.github/actions/setup-rust
+      - name: Fetch the OCR runtime files
+        uses: ./.github/actions/fetch-ocr-runtime
       - name: Test Rust
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 

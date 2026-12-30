@@ -12,12 +12,22 @@
 // this script is the only place that reaches the network, and only when a developer or a build runs it.
 //
 // Pins were produced from the downloads themselves on 2026-12-29 (see docs/ocr-runtime.md).
+
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inflateRawSync, gunzipSync } from 'node:zlib';
-import { spawnSync } from 'node:child_process';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const nativeDirectory = join(root, 'src-tauri', 'ocr-native');
@@ -40,7 +50,10 @@ const platforms = {
       url: `${PYPI}/26/81/24dd9b31b0fb912ee19ca53ac1c9764bfd79d58a2ccef564eb693be831a5/onnxruntime-1.27.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`,
       size: 18658316,
       sha256: '7c65a7438632d55dfbc8a02ee60bd6cf7dd9d1ba05a43d4b851452f32338e194',
-      libraries: ['onnxruntime/capi/libonnxruntime.so.1.27.0', 'onnxruntime/capi/libonnxruntime_providers_shared.so'],
+      libraries: [
+        'onnxruntime/capi/libonnxruntime.so.1.27.0',
+        'onnxruntime/capi/libonnxruntime_providers_shared.so',
+      ],
     },
   },
   'darwin-arm64': {
@@ -68,15 +81,30 @@ const platforms = {
       url: `${PYPI}/4f/88/8ec9db1a4d126bb8b758992beb40d1249df171917d75f44a327eb5f20dda/onnxruntime-1.27.0-cp312-cp312-win_amd64.whl`,
       size: 13358769,
       sha256: '20c321cf187ba496e648acf6b4cf90b4d398b0d17c2a77fdaeba365b908cc1c1',
-      libraries: ['onnxruntime/capi/onnxruntime.dll', 'onnxruntime/capi/onnxruntime_providers_shared.dll'],
+      libraries: [
+        'onnxruntime/capi/onnxruntime.dll',
+        'onnxruntime/capi/onnxruntime_providers_shared.dll',
+      ],
     },
   },
 };
 
 const models = [
-  { name: 'pp-ocrv6_small_det.onnx', size: 9880512, sha256: 'd73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e' },
-  { name: 'pp-ocrv6_small_rec.onnx', size: 21159378, sha256: '5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634' },
-  { name: 'ppocrv6_dict.txt', size: 74947, sha256: 'b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d' },
+  {
+    name: 'pp-ocrv6_small_det.onnx',
+    size: 9880512,
+    sha256: 'd73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e',
+  },
+  {
+    name: 'pp-ocrv6_small_rec.onnx',
+    size: 21159378,
+    sha256: '5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634',
+  },
+  {
+    name: 'ppocrv6_dict.txt',
+    size: 74947,
+    sha256: 'b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d',
+  },
 ].map((model) => ({ ...model, url: `${MODELS}/${model.name}` }));
 
 const args = process.argv.slice(2);
@@ -85,7 +113,9 @@ const platformFlag = args.indexOf('--platform');
 const platform = platformFlag >= 0 ? args[platformFlag + 1] : `${process.platform}-${process.arch}`;
 const pins = platforms[platform];
 if (!pins) {
-  console.error(`Text recognition files are available for ${Object.keys(platforms).join(', ')}; this machine is ${platform}.`);
+  console.error(
+    `Text recognition files are available for ${Object.keys(platforms).join(', ')}; this machine is ${platform}.`,
+  );
   process.exit(2);
 }
 
@@ -94,8 +124,13 @@ const baseName = (path) => path.split('/').pop();
 
 // What the fetch leaves behind, with the size of each file, so a later run can tell it is complete.
 const outputs = [
-  ...[pins.pdfium.library, ...pins.onnx.libraries].map((path) => ({ path: join(nativeDirectory, baseName(path)) })),
-  ...models.map((model) => ({ path: join(runtimeDirectory, 'models', model.name), size: model.size })),
+  ...[pins.pdfium.library, ...pins.onnx.libraries].map((path) => ({
+    path: join(nativeDirectory, baseName(path)),
+  })),
+  ...models.map((model) => ({
+    path: join(runtimeDirectory, 'models', model.name),
+    size: model.size,
+  })),
   { path: join(runtimeDirectory, 'licenses', 'onnxruntime', 'ThirdPartyNotices.txt') },
   { path: join(runtimeDirectory, 'licenses', 'pdfium', 'LICENSE') },
 ];
@@ -109,7 +144,12 @@ function isComplete() {
   } catch {
     return false;
   }
-  return outputs.every(({ path, size }) => existsSync(path) && statSync(path).size > 0 && (size === undefined || statSync(path).size === size));
+  return outputs.every(
+    ({ path, size }) =>
+      existsSync(path) &&
+      statSync(path).size > 0 &&
+      (size === undefined || statSync(path).size === size),
+  );
 }
 
 if (isComplete()) {
@@ -117,7 +157,9 @@ if (isComplete()) {
   process.exit(0);
 }
 if (checkOnly) {
-  console.error(`Text recognition files for ${platform} are missing or out of date. Run: npm run fetch:ocr-runtime`);
+  console.error(
+    `Text recognition files for ${platform} are missing or out of date. Run: npm run fetch:ocr-runtime`,
+  );
   process.exit(1);
 }
 
@@ -135,7 +177,8 @@ async function download(entry) {
       const response = await fetch(entry.url);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = Buffer.from(await response.arrayBuffer());
-      if (data.length !== entry.size) throw new Error(`expected ${entry.size} bytes, received ${data.length}`);
+      if (data.length !== entry.size)
+        throw new Error(`expected ${entry.size} bytes, received ${data.length}`);
       if (sha256(data) !== entry.sha256) throw new Error('SHA-256 does not match the pinned value');
       writeFileSync(`${file}.part`, data);
       renameSync(`${file}.part`, file);
@@ -157,7 +200,8 @@ function readTarGz(buffer) {
   for (let offset = 0; offset + 512 <= tar.length; ) {
     const header = tar.subarray(offset, offset + 512);
     if (header.every((byte) => byte === 0)) break;
-    const text = (from, length) => header.toString('utf8', from, from + length).replace(/\0.*$/s, '');
+    const text = (from, length) =>
+      header.toString('utf8', from, from + length).replace(/\0.*$/s, '');
     const size = Number.parseInt(text(124, 12).trim() || '0', 8);
     const type = String.fromCharCode(header[156] || 48);
     const prefix = text(345, 155);
@@ -223,7 +267,12 @@ console.log(`Fetching text recognition files for ${platform}...`);
 const pdfium = readTarGz(await download(pins.pdfium));
 place(join(nativeDirectory, baseName(pins.pdfium.library)), need(pdfium, pins.pdfium.library));
 for (const [name, data] of pdfium) {
-  if (name === 'LICENSE' || name === 'PROVENANCE.json' || name === 'VERSION' || name.startsWith('licenses/')) {
+  if (
+    name === 'LICENSE' ||
+    name === 'PROVENANCE.json' ||
+    name === 'VERSION' ||
+    name.startsWith('licenses/')
+  ) {
     place(join(runtimeDirectory, 'licenses', 'pdfium', name.replace(/^licenses\//, '')), data);
   }
 }
@@ -244,11 +293,14 @@ if (process.platform === 'darwin') {
   for (const library of [pins.pdfium.library, ...pins.onnx.libraries]) {
     const path = join(nativeDirectory, baseName(library));
     chmodSync(path, 0o755);
-    const signed = spawnSync('codesign', ['--force', '--sign', '-', '--timestamp=none', path], { stdio: 'inherit' });
+    const signed = spawnSync('codesign', ['--force', '--sign', '-', '--timestamp=none', path], {
+      stdio: 'inherit',
+    });
     if (signed.status !== 0) throw new Error(`codesign failed for ${path}`);
   }
 } else if (process.platform !== 'win32') {
-  for (const library of [pins.pdfium.library, ...pins.onnx.libraries]) chmodSync(join(nativeDirectory, baseName(library)), 0o755);
+  for (const library of [pins.pdfium.library, ...pins.onnx.libraries])
+    chmodSync(join(nativeDirectory, baseName(library)), 0o755);
 }
 
 writeFileSync(markerPath, JSON.stringify({ pinId, platform }));
