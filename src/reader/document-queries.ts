@@ -1,21 +1,14 @@
-import { awaitAbortableWork } from '../lib/abortable-work';
 import type { PdfOutlineItem, PdfSearchMatch, SearchProgress } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
-import type { AutomaticOutcome, AutomaticRequest } from './automatic-conversion';
 import type {
   DocumentContent,
   DocumentContentMetadata,
   ResolvedDocumentLinkTarget,
 } from './document-content';
+import { savedFileVersion } from './markdown-actions';
 import {
   EMPTY_MARKDOWN_RENDITION,
-  MarkdownConversionError,
-  type MarkdownConversionOptions,
-  type MarkdownConversionOutcome,
   type MarkdownConverter,
-  type MarkdownExportDestination,
-  type MarkdownExportOptions,
-  type MarkdownExportOutcome,
   type MarkdownMissingPages,
   type MarkdownRendition,
   type MarkdownRenditionOptions,
@@ -105,38 +98,6 @@ export interface DocumentQuery {
    * there is nothing to convert from.
    */
   rememberedRecognizeAll(options?: DocumentQueryOptions): Promise<boolean | null>;
-  /**
-   * Converts and stores what remains of the saved Document, writing no file and returning no
-   * text. Null when there is nothing to convert from; rejects with a MarkdownConversionError,
-   * with code 'cancelled' when `signal` aborts.
-   */
-  convertMarkdown(
-    options?: MarkdownConversionOptions & DocumentQueryOptions,
-  ): Promise<MarkdownConversionOutcome | null>;
-  /** The Rendition coordinator's unasked conversion of the saved file. Returns no text. */
-  convertMarkdownAutomatically(request: AutomaticRequest): Promise<AutomaticOutcome>;
-  /** Whether the computer is on battery, which automatic OCR waits out. */
-  onBattery(): Promise<boolean>;
-  /**
-   * Asks where to save, then writes the saved Document's Markdown Rendition there. A
-   * Document-scoped effect like printing: it never changes settled state or the PDF.
-   * Null when the reader cancels the save dialog or the query is no longer current (a
-   * destination chosen just before that is released); rejects with a MarkdownConversionError
-   * when conversion or the write fails, or with code 'cancelled' when `signal` aborts
-   * during conversion. `onProgress` is first called with 0 once conversion starts, after the
-   * save dialog.
-   */
-  exportMarkdown(
-    options: MarkdownExportOptions &
-      DocumentQueryOptions & {
-        readonly fileName: string;
-        /**
-         * Asked for a password-protected Document's password before anything else (and again
-         * after a wrong one). Resolving null cancels the export quietly.
-         */
-        readonly requestPassword?: (reason: 'required' | 'incorrect') => Promise<string | null>;
-      },
-  ): Promise<MarkdownExportOutcome | null>;
 }
 
 interface CreateDocumentQueryOptions {
@@ -237,9 +198,7 @@ export function createDocumentQuery({
       };
     },
     savedVersion() {
-      return !isCurrent() || !runtime.saveSource
-        ? null
-        : `${runtime.saveSource}:${runtime.savedRevision ?? 0}`;
+      return isCurrent() ? savedFileVersion(runtime) : null;
     },
     async missingMarkdownPages(options = {}) {
       const sourceToken = runtime.saveSource;
@@ -249,103 +208,11 @@ export function createDocumentQuery({
         ? null
         : { pageCount: missing.pageCount, missingPages: [...missing.missingPages] };
     },
-    async convertMarkdownAutomatically(request) {
-      const sourceToken = runtime.saveSource;
-      if (!isCurrent() || !markdownConverter || !sourceToken) return { waitingForPower: false };
-      return markdownConverter.convertAutomatically(sourceToken, request);
-    },
-    async onBattery() {
-      return markdownConverter ? markdownConverter.onBattery() : false;
-    },
     async rememberedRecognizeAll(options = {}) {
       const sourceToken = runtime.saveSource;
       if (cancelled(options) || !markdownConverter || !sourceToken) return null;
       const remembered = await markdownConverter.recognizeAll(sourceToken);
       return cancelled(options) ? null : remembered;
-    },
-    async convertMarkdown(options = {}) {
-      const sourceToken = runtime.saveSource;
-      if (cancelled(options) || !markdownConverter || !sourceToken) return null;
-      const { pages, signal, onProgress } = options;
-      const outcome = await markdownConverter.convertPages(sourceToken, {
-        ...(pages ? { pages } : {}),
-        ...(signal ? { signal } : {}),
-        ...(onProgress ? { onProgress } : {}),
-      });
-      return {
-        ...outcome,
-        notConverted: [...outcome.notConverted],
-        lowConfidence: [...outcome.lowConfidence],
-      };
-    },
-    async exportMarkdown(options) {
-      const sourceToken = runtime.saveSource;
-      const stopped = () => cancelled(options) || Boolean(options.signal?.aborted);
-      if (stopped() || !markdownConverter || !sourceToken) return null;
-      // Ask for the password first, so the reader isn't made to choose a file and wait only to
-      // be refused. It lives in this call and nowhere else.
-      let password: string | undefined;
-      try {
-        for (;;) {
-          try {
-            await markdownConverter.checkSource(sourceToken, password ? { password } : {});
-            break;
-          } catch (error) {
-            const code = error instanceof MarkdownConversionError ? error.code : null;
-            if (
-              !options.requestPassword ||
-              (code !== 'passwordRequired' && code !== 'incorrectPassword')
-            ) {
-              throw error;
-            }
-            password = undefined;
-            const entered = await options.requestPassword(
-              code === 'incorrectPassword' ? 'incorrect' : 'required',
-            );
-            if (entered === null || stopped()) return null;
-            password = entered;
-          }
-          if (stopped()) return null;
-        }
-        // Stopping (or quitting) must not wait for a dialog the reader has left open.
-        const stoppedByDialog = Symbol('stopped');
-        const destination = await awaitAbortableWork<MarkdownExportDestination | null | symbol>(
-          markdownConverter.chooseDestination(options.fileName),
-          {
-            ...(options.signal ? { signal: options.signal } : {}),
-            abortError: () => stoppedByDialog,
-            // A dialog answered after the export was stopped has nothing to authorize.
-            onLateSuccess: (late) =>
-              late && typeof late === 'object'
-                ? markdownConverter.releaseDestination(late.token)
-                : undefined,
-          },
-        ).catch((error: unknown) => {
-          if (error === stoppedByDialog) return null;
-          throw error;
-        });
-        if (!destination || typeof destination === 'symbol') return null;
-        if (stopped()) {
-          await markdownConverter.releaseDestination(destination.token);
-          return null;
-        }
-        options.onProgress?.(0);
-        const outcome = await markdownConverter.exportMarkdown(sourceToken, destination.token, {
-          ...(options.pages ? { pages: options.pages } : {}),
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-          ...(password ? { password } : {}),
-          ...(options.recognizeAll === undefined ? {} : { recognizeAll: options.recognizeAll }),
-        });
-        return {
-          passwordProtected: outcome.passwordProtected,
-          pageCount: outcome.pageCount,
-          notConverted: [...outcome.notConverted],
-          lowConfidence: [...outcome.lowConfidence],
-        };
-      } finally {
-        password = undefined;
-      }
     },
   };
 }

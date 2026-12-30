@@ -389,6 +389,7 @@ function createModules(
     }),
     canonicalizeDocumentPaths: vi.fn(async () => ({ status: 'no-op' as const, revision: 0 })),
     query: vi.fn(() => null),
+    automaticConversionSource: vi.fn(() => null),
     isDocumentOpen: vi.fn(() => true),
     snapshot: vi.fn(() => session),
     observe: vi.fn(() => vi.fn()),

@@ -3,9 +3,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DocumentContent } from '../reader/document-content';
 import type { DocumentRuntime } from '../reader/document-queries';
+import type { MarkdownExportRequest } from '../reader/markdown-actions';
 import {
   MarkdownConversionError,
+  type MarkdownConversionOptions,
+  type MarkdownConversionOutcome,
   type MarkdownConverter,
+  type MarkdownExportOutcome,
   type MarkdownRendition,
 } from '../reader/markdown-rendition';
 import { createReaderActions } from '../reader/reader-actions';
@@ -78,6 +82,41 @@ async function openReader(converter: MarkdownConverter | undefined, documentRunt
   return reader;
 }
 
+/** Dispatches the export and answers with what was written, or null when nothing was. */
+async function exportMarkdown(
+  reader: Awaited<ReturnType<typeof openReader>>,
+  request: MarkdownExportRequest,
+): Promise<MarkdownExportOutcome | null> {
+  let exported: MarkdownExportOutcome | null = null;
+  const outcome = await reader.dispatch({
+    ...request,
+    type: 'exportMarkdown',
+    filePath: DOCUMENT.filePath,
+    onExported: (written) => {
+      exported = written;
+    },
+  });
+  if (outcome.status === 'failure') throw outcome.error;
+  return exported;
+}
+
+async function convertMarkdown(
+  reader: Awaited<ReturnType<typeof openReader>>,
+  options: MarkdownConversionOptions = {},
+): Promise<MarkdownConversionOutcome | null> {
+  let converted: MarkdownConversionOutcome | null = null;
+  const outcome = await reader.dispatch({
+    ...options,
+    type: 'convertMarkdown',
+    filePath: DOCUMENT.filePath,
+    onConverted: (stored) => {
+      converted = stored;
+    },
+  });
+  if (outcome.status === 'failure') throw outcome.error;
+  return converted;
+}
+
 describe('Document Query: Markdown Rendition', () => {
   it('asks what the saved file remembers about recognizing every page, and passes on a new choice', async () => {
     const converter = fakeConverter({
@@ -90,7 +129,7 @@ describe('Document Query: Markdown Rendition', () => {
     expect(await query?.rememberedRecognizeAll()).toBe(true);
     expect(converter.recognizeAll).toHaveBeenCalledWith('saved-file-token');
 
-    await query?.exportMarkdown({ fileName: 'report.md', recognizeAll: false });
+    await exportMarkdown(reader, { fileName: 'report.md', recognizeAll: false });
     expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {
       recognizeAll: false,
     });
@@ -174,7 +213,7 @@ describe('Document Query: Markdown Rendition', () => {
   });
 });
 
-describe('Document Query: exporting the Markdown Rendition', () => {
+describe('Reader Actions: exporting the Markdown Rendition', () => {
   const destination = { token: 'dest-1', fileName: 'report.md' };
 
   it('writes the saved file to the chosen destination and reports the pages not converted', async () => {
@@ -182,9 +221,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     const reader = await openReader(converter, runtime('saved-file-token'));
     const before = reader.snapshot();
 
-    const outcome = await reader
-      .query(DOCUMENT.filePath)
-      ?.exportMarkdown({ fileName: 'report.md' });
+    const outcome = await exportMarkdown(reader, { fileName: 'report.md' });
 
     expect(converter.chooseDestination).toHaveBeenCalledWith('report.md');
     expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {});
@@ -201,9 +238,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     const converter = fakeConverter();
     const reader = await openReader(converter);
 
-    await expect(
-      reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' }),
-    ).resolves.toBeNull();
+    await expect(exportMarkdown(reader, { fileName: 'report.md' })).resolves.toBeNull();
     expect(converter.exportMarkdown).not.toHaveBeenCalled();
   });
 
@@ -218,7 +253,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       ),
     });
     const reader = await openReader(converter);
-    const pending = reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' });
+    const pending = exportMarkdown(reader, { fileName: 'report.md' });
     await reader.dispatch({ type: 'removeDocument', filePath: DOCUMENT.filePath });
     choose(destination);
 
@@ -236,9 +271,10 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     });
     const reader = await openReader(converter);
 
-    await expect(
-      reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' }),
-    ).rejects.toMatchObject({ code: 'copyProhibited', message: 'This PDF prohibits copying.' });
+    await expect(exportMarkdown(reader, { fileName: 'report.md' })).rejects.toMatchObject({
+      code: 'copyProhibited',
+      message: 'This PDF prohibits copying.',
+    });
   });
 
   it('converts only the chosen pages and reports progress starting at zero', async () => {
@@ -247,7 +283,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     const progress: number[] = [];
     const controller = new AbortController();
 
-    await reader.query(DOCUMENT.filePath)?.exportMarkdown({
+    await exportMarkdown(reader, {
       fileName: 'report.md',
       pages: [2, 3],
       signal: controller.signal,
@@ -274,9 +310,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     });
     const reader = await openReader(converter);
     const controller = new AbortController();
-    const pending = reader
-      .query(DOCUMENT.filePath)
-      ?.exportMarkdown({ fileName: 'report.md', signal: controller.signal });
+    const pending = exportMarkdown(reader, { fileName: 'report.md', signal: controller.signal });
     await vi.waitFor(() => expect(converter.chooseDestination).toHaveBeenCalled());
     controller.abort();
     choose(destination);
@@ -323,9 +357,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       });
       const reader = await openReader(converter);
 
-      const outcome = await reader
-        .query(DOCUMENT.filePath)
-        ?.exportMarkdown({ fileName: 'report.md', requestPassword });
+      const outcome = await exportMarkdown(reader, { fileName: 'report.md', requestPassword });
 
       expect(order).toEqual(['password', 'save dialog']);
       expect(requestPassword).toHaveBeenCalledWith('required');
@@ -344,7 +376,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       const requestPassword = vi.fn(async () => answers.shift() ?? null);
       const reader = await openReader(converter);
 
-      await reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'r.md', requestPassword });
+      await exportMarkdown(reader, { fileName: 'r.md', requestPassword });
 
       expect(requestPassword.mock.calls).toEqual([['required'], ['incorrect']]);
       expect(converter.exportMarkdown).toHaveBeenCalledTimes(1);
@@ -355,9 +387,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       const reader = await openReader(converter);
 
       await expect(
-        reader
-          .query(DOCUMENT.filePath)
-          ?.exportMarkdown({ fileName: 'r.md', requestPassword: async () => null }),
+        exportMarkdown(reader, { fileName: 'r.md', requestPassword: async () => null }),
       ).resolves.toBeNull();
       expect(converter.chooseDestination).not.toHaveBeenCalled();
       expect(converter.exportMarkdown).not.toHaveBeenCalled();
@@ -368,9 +398,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       const reader = await openReader(converter);
 
       await expect(
-        reader
-          .query(DOCUMENT.filePath)
-          ?.exportMarkdown({ fileName: 'r.md', requestPassword: async () => 's3cret' }),
+        exportMarkdown(reader, { fileName: 'r.md', requestPassword: async () => 's3cret' }),
       ).rejects.toMatchObject({ code: 'copyProhibited' });
       expect(converter.chooseDestination).not.toHaveBeenCalled();
     });
@@ -382,10 +410,9 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       });
       const requestPassword = vi.fn(async () => 's3cret');
       const reader = await openReader(converter);
-      const query = reader.query(DOCUMENT.filePath);
 
-      await query?.exportMarkdown({ fileName: 'r.md', requestPassword });
-      await query?.exportMarkdown({ fileName: 'r.md', requestPassword });
+      await exportMarkdown(reader, { fileName: 'r.md', requestPassword });
+      await exportMarkdown(reader, { fileName: 'r.md', requestPassword });
 
       expect(requestPassword).toHaveBeenCalledTimes(2);
     });
@@ -404,9 +431,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       });
       const reader = await openReader(converter);
       const controller = new AbortController();
-      const pending = reader
-        .query(DOCUMENT.filePath)
-        ?.exportMarkdown({ fileName: 'r.md', signal: controller.signal });
+      const pending = exportMarkdown(reader, { fileName: 'r.md', signal: controller.signal });
       await vi.waitFor(() => expect(converter.chooseDestination).toHaveBeenCalled());
 
       controller.abort();
@@ -432,7 +457,7 @@ describe('Document Query: converting the remaining pages', () => {
       pageCount: 2,
       missingPages: [2],
     });
-    await expect(query?.convertMarkdown({ pages: [2] })).resolves.toMatchObject({
+    await expect(convertMarkdown(reader, { pages: [2] })).resolves.toMatchObject({
       convertedPages: 1,
     });
 
@@ -451,7 +476,7 @@ describe('Document Query: converting the remaining pages', () => {
       signal: new AbortController().signal,
       pause: new AbortController().signal,
     };
-    await reader.query(DOCUMENT.filePath)?.convertMarkdownAutomatically(request);
+    await reader.automaticConversionSource(DOCUMENT.filePath)?.convert(request);
     expect(converter.convertAutomatically).toHaveBeenCalledWith('saved-file-token', request);
     expect(reader.snapshot()).toEqual(before);
   });
@@ -462,7 +487,7 @@ describe('Document Query: converting the remaining pages', () => {
     const query = reader.query(DOCUMENT.filePath);
     expect(query?.savedVersion()).toBeNull();
     await expect(query?.missingMarkdownPages()).resolves.toBeNull();
-    await expect(query?.convertMarkdown()).resolves.toBeNull();
+    await expect(convertMarkdown(reader)).resolves.toBeNull();
     expect(converter.convertPages).not.toHaveBeenCalled();
   });
 });
