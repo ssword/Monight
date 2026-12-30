@@ -258,7 +258,7 @@ describe('Export as Markdown flow', () => {
     );
   });
 
-  it('shows no list when nothing needs checking', async () => {
+  it('reports an empty result when nothing needs checking', async () => {
     const { flow, exportCalls, checks, notices } = setup();
     const running = flow.start();
     await settle();
@@ -269,8 +269,23 @@ describe('Export as Markdown flow', () => {
       lowConfidence: [],
     });
     await running;
-    expect(checks).toEqual([]);
     expect(notices).toEqual([['Exported 12 pages as Markdown.', 'info']]);
+  });
+
+  it('tells the list that an export of this Document has nothing to check, so an old list goes', async () => {
+    const { flow, exportCalls, checks } = setup();
+    const running = flow.start();
+    await settle();
+    exportCalls[0]?.resolve({
+      passwordProtected: false,
+      pageCount: 12,
+      notConverted: [],
+      lowConfidence: [],
+    });
+    await running;
+    expect(checks).toEqual([
+      { filePath: '/docs/report.pdf', title: 'report.pdf', failed: [], lowConfidence: [] },
+    ]);
   });
 
   it('shows no list for a cancelled or failed export', async () => {

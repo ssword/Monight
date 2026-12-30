@@ -36,7 +36,7 @@ export interface MarkdownExportFlowOptions {
   /** Asks for the Document's password; null when the reader cancels. */
   readonly requestPassword: (request: PasswordRequest) => Promise<string | null>;
   readonly notify: (message: string, kind: 'info' | 'error') => void;
-  /** Lists the pages worth checking; only called when there are some. */
+  /** Shows the pages worth checking after an export; an empty list takes down the Document's old one. */
   readonly showPagesToCheck: (list: PagesToCheck) => void;
 }
 
@@ -110,14 +110,13 @@ export function createMarkdownExportFlow({
       if (result.status === 'completed') {
         if (result.value) {
           notify(summary(result.value), 'info');
-          if (result.value.notConverted.length > 0 || result.value.lowConfidence.length > 0) {
-            showPagesToCheck({
-              filePath: target.filePath,
-              title: target.title,
-              failed: result.value.notConverted,
-              lowConfidence: result.value.lowConfidence,
-            });
-          }
+          // Also when empty: it takes down this Document's older list, which is no longer true.
+          showPagesToCheck({
+            filePath: target.filePath,
+            title: target.title,
+            failed: result.value.notConverted,
+            lowConfidence: result.value.lowConfidence,
+          });
         }
       } else if (result.status === 'cancelled') {
         notify('Export cancelled. No file was saved.', 'info');
