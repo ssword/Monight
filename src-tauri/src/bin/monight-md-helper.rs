@@ -15,7 +15,7 @@ mod ocr_runtime;
 mod protocol;
 
 use protocol::{
-    Event, Mode, OcrIdentity, PageSource, PageStatus, Refusal, RenditionPage, Request,
+    wipe, Event, Mode, OcrIdentity, PageSource, PageStatus, Refusal, RenditionPage, Request,
     PROTOCOL_VERSION,
 };
 use std::io::{BufRead, Read, Write};
@@ -50,7 +50,10 @@ fn run() -> Result<(), i32> {
     // A header line can't be longer than a few hundred bytes; refuse anything absurd.
     let mut limited = (&mut stdin).take(64 * 1024);
     limited.read_line(&mut header).map_err(|_| 2)?;
-    let request: Request = serde_json::from_str(header.trim()).map_err(|_| 2)?;
+    let parsed = serde_json::from_str(header.trim());
+    // The header line holds the password; do not keep it around.
+    wipe(&mut header);
+    let request: Request = parsed.map_err(|_| 2)?;
     if request.version != PROTOCOL_VERSION {
         return Err(2);
     }
@@ -88,7 +91,13 @@ fn ocr_identity() -> Option<OcrIdentity> {
 }
 
 fn convert(request: &Request, pdf: &[u8]) {
-    let (page_count, page_sizes) = match inspect(pdf) {
+    let opened = inspect(
+        pdf,
+        request.password.as_ref().map(|p| p.expose()),
+        // Inspecting never converts, so it never makes the decrypted copy.
+        request.mode != Mode::Inspect,
+    );
+    let opened = match opened {
         Ok(opened) => opened,
         Err(reason) => {
             emit(&Event::Refused {
@@ -99,13 +108,23 @@ fn convert(request: &Request, pdf: &[u8]) {
         }
     };
     emit(&Event::Document {
-        page_count,
+        page_count: opened.page_count,
         converter: CONVERTER.to_string(),
         ocr: match request.mode {
-            Mode::TextLayer => None,
+            Mode::TextLayer | Mode::Inspect => None,
             Mode::Auto | Mode::RecognizeAll => ocr_identity(),
         },
+        password_protected: opened.password_protected,
+        encrypted: opened.encrypted,
     });
+    if request.mode == Mode::Inspect {
+        emit(&Event::Done);
+        return;
+    }
+    // pdf-inspector takes no password, so a PDF that needed one is converted from a
+    // decrypted copy held in memory only.
+    let decrypted = opened.plaintext;
+    let pdf = decrypted.as_deref().unwrap_or(pdf);
     let zero_based: Option<Vec<u32>> = request
         .pages
         .as_ref()
@@ -123,12 +142,12 @@ fn convert(request: &Request, pdf: &[u8]) {
     for page in result.pages {
         let number = page.page + 1;
         let recognize = match request.mode {
-            Mode::TextLayer => false,
+            Mode::TextLayer | Mode::Inspect => false,
             Mode::Auto => page.needs_ocr,
             Mode::RecognizeAll => true,
         };
         let rendition = if recognize {
-            match recognizer.recognize(pdf, number, page_sizes.get(&number).copied()) {
+            match recognizer.recognize(pdf, number, opened.page_sizes.get(&number).copied()) {
                 Ok(recognized) => recognized,
                 Err(ocr::Failure::Unavailable(detail)) => {
                     emit(&Event::Refused {
@@ -174,16 +193,37 @@ fn text_layer_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
     }
 }
 
+struct Opened {
+    page_count: u32,
+    password_protected: bool,
+    encrypted: bool,
+    /// Each page's width and height in points, to choose a render resolution.
+    page_sizes: std::collections::BTreeMap<u32, (f64, f64)>,
+    /// The PDF without encryption, when it needed a password. Never written anywhere.
+    plaintext: Option<Vec<u8>>,
+}
+
 /// Opens the PDF just far enough to refuse protected files and count pages.
 /// pdf-inspector does not look at the copy permission, so the helper does.
-fn inspect(pdf: &[u8]) -> Result<(u32, std::collections::BTreeMap<u32, (f64, f64)>), Refusal> {
+fn inspect(pdf: &[u8], password: Option<&str>, decrypt: bool) -> Result<Opened, Refusal> {
     use lopdf_helper::{Document, Error, Permissions};
     // Owner-only protection opens with the empty user password, like a reader would.
-    let document = match Document::load_mem_with_password(pdf, "") {
-        Ok(document) => document,
-        Err(Error::InvalidPassword) => return Err(Refusal::PasswordRequired),
+    let (document, password_protected) = match Document::load_mem_with_password(pdf, "") {
+        Ok(document) => (document, false),
+        Err(Error::InvalidPassword) => {
+            let Some(password) = password.filter(|p| !p.is_empty()) else {
+                return Err(Refusal::PasswordRequired);
+            };
+            match Document::load_mem_with_password(pdf, password) {
+                Ok(document) => (document, true),
+                Err(Error::InvalidPassword) => return Err(Refusal::IncorrectPassword),
+                Err(_) => return Err(Refusal::Unreadable),
+            }
+        }
         Err(_) => return Err(Refusal::Unreadable),
     };
+    let mut document = document;
+    let encrypted = document.encryption_state.is_some() || document.trailer.has(b"Encrypt");
     if let Some(state) = document.encryption_state.as_ref() {
         // The accessibility bit is deliberately not honoured: the spec says "prohibits copying".
         if !state.permissions().contains(Permissions::COPYABLE) {
@@ -191,11 +231,29 @@ fn inspect(pdf: &[u8]) -> Result<(u32, std::collections::BTreeMap<u32, (f64, f64
         }
     }
     let pages = document.get_pages();
-    let sizes = pages
+    let page_count = pages.len() as u32;
+    let page_sizes = pages
         .iter()
         .filter_map(|(number, id)| Some((*number, page_points(&document, *id)?)))
         .collect();
-    Ok((pages.len() as u32, sizes))
+    let plaintext = if password_protected && decrypt {
+        document.trailer.remove(b"Encrypt");
+        document.encryption_state = None;
+        let mut bytes = Vec::new();
+        document
+            .save_to(&mut bytes)
+            .map_err(|_| Refusal::Unreadable)?;
+        Some(bytes)
+    } else {
+        None
+    };
+    Ok(Opened {
+        page_count,
+        password_protected,
+        encrypted,
+        page_sizes,
+        plaintext,
+    })
 }
 
 /// A page's width and height in points: its CropBox, else its MediaBox, either of them
@@ -252,8 +310,9 @@ mod ocr {
     const RENDER_DPI: f32 = 200.0;
     /// A bitmap never holds more pixels than this: a page with a large page box (a scan stored at
     /// one pixel per point) is rendered at a lower resolution instead of failing, and the engine
-    /// and the machine are not asked for gigabytes. Chosen by measurement (see the pull request).
-    const PIXEL_BUDGET: u64 = 4_200_000;
+    /// and the machine are not asked for gigabytes. Chosen by measuring real scans: 2 million pixels is 141 dpi on a 579 x 923 pt page and 200
+    /// dpi up to 400 x 720 pt, so small print on ordinary pages is read at full resolution.
+    const PIXEL_BUDGET: u64 = 2_000_000;
     /// Below this the page is unreadable whatever its size; a smaller bitmap is not tried.
     const MINIMUM_DPI: f32 = 20.0;
     /// A page whose box is unknown is taken to be US Letter.

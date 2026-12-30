@@ -32,6 +32,11 @@
   /* Line — 线 */
   --border-color: #2c4460; /* navy-tinted divider */
 
+  /* Error — semantic state colour, outside the brand ramp. The ink is for text on
+     --bg-elevated and meets WCAG AA (4.5:1) there in both appearances. */
+  --error-ink: #ff9aa5;
+  --error-line: #e2606e;
+
   /* Accent — 月光 */
   --accent-color: var(--brand-cream);
   --accent-color-soft: var(--brand-cream-soft);
@@ -67,6 +72,8 @@
     --text-secondary: var(--brand-blue);
     --text-on-accent: var(--brand-night);
     --border-color: #c9d6e4; /* 蓝灰 divider on 纸白 */
+    --error-ink: #b3202e;
+    --error-line: #c0303c;
     --accent-color: var(--brand-cream);
     --accent-color-soft: var(--brand-cream-soft);
     --accent-color-hover: #ffc978;

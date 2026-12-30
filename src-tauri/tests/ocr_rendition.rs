@@ -602,3 +602,80 @@ fn rendered_pages_keep_their_lines_and_gain_no_structure() {
         assert_eq!(hard_breaks, page.markdown.matches('\n').count());
     }
 }
+
+mod protected {
+    use super::*;
+    use monight_lib::markdown_rendition::{CancelToken, Control, Password};
+
+    fn with_password() -> Control<'static> {
+        Control::new(CancelToken::default()).with_password(Password::new("monight-test-password"))
+    }
+
+    #[test]
+    fn a_password_protected_scan_is_recognized_from_its_decrypted_copy() {
+        let rendition = recognizing()
+            .convert_controlled(
+                &fixture("scanned-password-encrypted.pdf"),
+                None,
+                Limits::OCR,
+                &with_password(),
+            )
+            .unwrap();
+        assert!(rendition.password_protected);
+        let first = page(&rendition, 1);
+        // The renderer is never given the password: it can only read the page from the copy
+        // the helper decrypted in memory.
+        assert_eq!(first.status, PageStatus::Converted, "{first:?}");
+        assert_eq!(first.source, Some(PageSource::RecognizedText));
+        assert!(
+            first.markdown.contains("Harbour Account"),
+            "{}",
+            first.markdown
+        );
+    }
+
+    #[test]
+    fn inspecting_a_scan_never_starts_the_engine_and_is_quick() {
+        let started = std::time::Instant::now();
+        recognizing()
+            .inspect(
+                &fixture("scanned-statement.pdf"),
+                Limits::TEXT_LAYER,
+                &Control::new(CancelToken::default()),
+            )
+            .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1500),
+            "inspecting took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_password_never_reaches_the_ocr_libraries_or_a_file() {
+        let helper = std::fs::read_to_string(format!(
+            "{}/src/bin/monight-md-helper.rs",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let production = helper.split("mod test_hooks").next().unwrap();
+        // The renderer is called with no password...
+        let call = production
+            .split("run_ocr_pages(")
+            .nth(1)
+            .expect("the OCR call");
+        assert!(call.split(')').next().unwrap().contains("None"), "{call}");
+        // ...and the helper writes no file.
+        for forbidden in [
+            "File::create",
+            "fs::write",
+            "tempfile",
+            "OpenOptions",
+            "set_var(\"PDF",
+        ] {
+            assert!(!production.contains(forbidden), "{forbidden}");
+        }
+        // The only variable it sets points the engine at the bundled ONNX Runtime.
+        assert_eq!(production.matches("set_var").count(), 1);
+    }
+}

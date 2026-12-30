@@ -486,6 +486,33 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_that_arrives_after_the_export_ended_leaves_no_entry_and_quitting_does_not_wait() {
+        let exports = MarkdownExports::default();
+        drop(exports.begin("export-1"));
+        assert!(!exports.cancel("export-1"), "too late to stop anything");
+        {
+            let state = exports.lock();
+            assert!(state.running.is_empty());
+            assert!(
+                state.early.is_empty(),
+                "no entry was created for the ended export"
+            );
+        }
+        let started = std::time::Instant::now();
+        exports.cancel_all_and_wait(std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_cancel_for_an_export_that_never_registers_does_not_make_quitting_wait() {
+        let exports = MarkdownExports::default();
+        assert!(exports.cancel("export-9"));
+        let started = std::time::Instant::now();
+        exports.cancel_all_and_wait(std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
     fn a_cancel_after_the_export_published_its_file_reports_too_late() {
         let exports = MarkdownExports::default();
         let running = exports.begin("export-1");
@@ -504,7 +531,7 @@ mod tests {
                 }
             });
             exports.cancel_all_and_wait(std::time::Duration::from_secs(5));
-            assert!(exports.running.lock().unwrap().is_empty());
+            assert!(exports.lock().running.is_empty());
         });
     }
 
@@ -1115,13 +1142,67 @@ pub async fn markdown_rendition(
     .map_err(|e| crate::markdown_rendition::ConvertError::Unavailable(e.to_string()))?
 }
 
+/// What opening a Document for export showed, before any page is converted.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownSourceCheck {
+    pub page_count: u32,
+    pub password_protected: bool,
+}
+
+/// Opens the saved Document just far enough to say whether it can be exported: it may ask for
+/// a password (`passwordRequired`, `incorrectPassword`) or be refused (`copyProhibited`).
+/// This is how export asks for a password before it asks where to save. Changes nothing and
+/// keeps nothing, the password included.
+#[command]
+pub async fn check_markdown_source(
+    window: tauri::WebviewWindow,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
+    password: Option<String>,
+) -> Result<MarkdownSourceCheck, crate::markdown_rendition::ConvertError> {
+    use crate::markdown_rendition::{Control, ConvertError, Password};
+    require_main_reader(&window).map_err(ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(ConvertError::Unavailable)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut control = Control::new(Default::default());
+        if let Some(password) = password {
+            control = control.with_password(Password::new(password));
+        }
+        let opened = crate::markdown_rendition::Converter::beside_executable()?.inspect(
+            &source.bytes,
+            crate::markdown_protocol::Limits::TEXT_LAYER,
+            &control,
+        )?;
+        Ok(MarkdownSourceCheck {
+            page_count: opened.page_count,
+            password_protected: opened.password_protected,
+        })
+    })
+    .await
+    .map_err(|e| ConvertError::Unavailable(e.to_string()))?
+}
+
 /// Exports that are running, so the reader (or quitting) can stop them by id.
 #[derive(Default)]
 pub struct MarkdownExports {
-    running:
-        std::sync::Mutex<std::collections::HashMap<String, crate::markdown_rendition::CancelToken>>,
-    finished: std::sync::Condvar,
+    state: std::sync::Mutex<ExportRegistry>,
+    finished_signal: std::sync::Condvar,
 }
+
+#[derive(Default)]
+struct ExportRegistry {
+    running: std::collections::HashMap<String, crate::markdown_rendition::CancelToken>,
+    /// Cancels that arrived before their export registered.
+    early: std::collections::HashMap<String, crate::markdown_rendition::CancelToken>,
+    /// The last few exports that ended, so a late cancel is told it came too late and
+    /// leaves nothing behind.
+    ended: std::collections::VecDeque<String>,
+}
+
+const REMEMBERED_ENDED_EXPORTS: usize = 64;
 
 /// Removes the export from the registry when it ends, however it ends.
 pub struct RunningExport<'a> {
@@ -1132,19 +1213,28 @@ pub struct RunningExport<'a> {
 
 impl Drop for RunningExport<'_> {
     fn drop(&mut self) {
-        if let Ok(mut running) = self.exports.running.lock() {
-            running.remove(&self.id);
+        let mut state = self.exports.lock();
+        state.running.remove(&self.id);
+        if state.ended.len() >= REMEMBERED_ENDED_EXPORTS {
+            state.ended.pop_front();
         }
-        self.exports.finished.notify_all();
+        state.ended.push_back(self.id.clone());
+        drop(state);
+        self.exports.finished_signal.notify_all();
     }
 }
 
 impl MarkdownExports {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ExportRegistry> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Registers an export. A cancel that arrived first is honoured: the token is already
     /// cancelled.
     pub fn begin(&self, id: &str) -> RunningExport<'_> {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        let token = running.entry(id.to_string()).or_default().clone();
+        let mut state = self.lock();
+        let token = state.early.remove(id).unwrap_or_default();
+        state.running.insert(id.to_string(), token.clone());
         RunningExport {
             exports: self,
             id: id.to_string(),
@@ -1152,26 +1242,34 @@ impl MarkdownExports {
         }
     }
 
-    /// True when the export will stop, false when it had already published its file.
+    /// True when the export will stop, false when it had already ended or published its
+    /// file. A cancel for an export that has not registered yet is kept for it; one for an
+    /// export that already ended is forgotten.
     pub fn cancel(&self, id: &str) -> bool {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        running.entry(id.to_string()).or_default().cancel()
+        let mut state = self.lock();
+        if let Some(token) = state.running.get(id) {
+            return token.cancel();
+        }
+        if state.ended.iter().any(|ended| ended == id) {
+            return false;
+        }
+        state.early.entry(id.to_string()).or_default().cancel()
     }
 
     /// Stops every export and waits (briefly) for them to clean up, so quitting leaves no
     /// helper and no partial file behind.
     pub fn cancel_all_and_wait(&self, timeout: std::time::Duration) {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        for token in running.values() {
+        let mut state = self.lock();
+        for token in state.running.values() {
             token.cancel();
         }
         let deadline = std::time::Instant::now() + timeout;
-        while !running.is_empty() {
+        while !state.running.is_empty() {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 break;
             }
-            running = match self.finished.wait_timeout(running, left) {
+            state = match self.finished_signal.wait_timeout(state, left) {
                 Ok((guard, _)) => guard,
                 Err(e) => e.into_inner().0,
             };
@@ -1208,6 +1306,7 @@ pub async fn export_markdown(
     destination_token: String,
     pages: Option<Vec<u32>>,
     export_id: String,
+    password: Option<String>,
     on_progress: tauri::ipc::Channel<MarkdownExportProgress>,
 ) -> Result<crate::markdown_rendition::ExportOutcome, crate::markdown_rendition::ConvertError> {
     use crate::markdown_rendition::{Control, ConvertError};
@@ -1222,9 +1321,12 @@ pub async fn export_markdown(
     tauri::async_runtime::spawn_blocking(move || {
         let exports = app.state::<MarkdownExports>();
         let running = exports.begin(&export_id);
-        let control = Control::new(running.token.clone()).on_progress(|done| {
+        let mut control = Control::new(running.token.clone()).on_progress(|done| {
             let _ = on_progress.send(MarkdownExportProgress { done });
         });
+        if let Some(password) = password {
+            control = control.with_password(crate::markdown_rendition::Password::new(password));
+        }
         crate::markdown_rendition::Converter::beside_executable()?.export_controlled(
             &source.bytes,
             pages.as_deref(),

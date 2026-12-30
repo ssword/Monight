@@ -7,9 +7,9 @@
 //! page ranges join this module in later tickets and use the same entry points.
 
 use crate::markdown_protocol::{
-    Event, Limits, Mode, OcrIdentity, PageStatus, Refusal, Request, PROTOCOL_VERSION,
+    wipe, Event, Limits, Mode, OcrIdentity, PageStatus, Refusal, Request, PROTOCOL_VERSION,
 };
-pub use crate::markdown_protocol::{PageSource, RenditionPage};
+pub use crate::markdown_protocol::{PageSource, Password, RenditionPage};
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -28,8 +28,10 @@ pub const HELPER_NAME: &str = if cfg!(windows) {
 pub enum ConvertError {
     /// The PDF prohibits copying; Monight does not convert it.
     CopyProhibited,
-    /// The PDF needs a password. Export of these opens in a later ticket.
+    /// The PDF needs a password and none was given.
     PasswordRequired,
+    /// A password was given and it is wrong.
+    IncorrectPassword,
     /// The converter could not read the PDF.
     Unreadable,
     /// The helper stopped abnormally: a crash, or memory or CPU past its limit.
@@ -49,6 +51,7 @@ impl ConvertError {
         match self {
             Self::CopyProhibited => "copyProhibited",
             Self::PasswordRequired => "passwordRequired",
+            Self::IncorrectPassword => "incorrectPassword",
             Self::Unreadable => "unreadable",
             Self::Crashed => "crashed",
             Self::TimedOut => "timedOut",
@@ -63,7 +66,8 @@ impl std::fmt::Display for ConvertError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::CopyProhibited => f.write_str("This PDF prohibits copying its text, so it can't be converted to Markdown."),
-            Self::PasswordRequired => f.write_str("This PDF is password-protected. Exporting protected PDFs as Markdown isn't supported yet."),
+            Self::PasswordRequired => f.write_str("This PDF is password-protected. Enter its password to export it."),
+            Self::IncorrectPassword => f.write_str("That password was incorrect."),
             Self::Unreadable => f.write_str("Monight couldn't read this PDF's text."),
             Self::Crashed => f.write_str("The converter stopped unexpectedly or used too much memory. This PDF could not be converted."),
             Self::TimedOut => f.write_str("Converting this PDF took too long and was stopped."),
@@ -133,10 +137,11 @@ impl CancelToken {
     }
 }
 
-/// Cancellation and page progress for one conversion.
+/// Cancellation, page progress and the PDF's password for one conversion.
 pub struct Control<'a> {
     token: CancelToken,
     progress: Option<Box<dyn Fn(u32) + 'a>>,
+    password: Option<Password>,
 }
 
 impl<'a> Control<'a> {
@@ -144,7 +149,15 @@ impl<'a> Control<'a> {
         Self {
             token,
             progress: None,
+            password: None,
         }
+    }
+
+    /// The password the reader entered. It goes to the helper's stdin and nowhere else, and
+    /// is wiped when this control is dropped.
+    pub fn with_password(mut self, password: Password) -> Self {
+        self.password = Some(password);
+        self
     }
 
     /// Called with the number of pages received so far, as each page arrives.
@@ -163,6 +176,11 @@ pub struct Rendition {
     /// The OCR model and Monight's OCR page handling, when this conversion could recognize
     /// pages. Stored pages are refreshed when it changes.
     pub ocr: Option<OcrIdentity>,
+    /// The Document needed a password to open. Nothing derived from such a Document may be
+    /// stored (ADR 0007). An owner-only PDF that opens without a password is not this.
+    pub password_protected: bool,
+    /// The Document is encrypted, whether or not it needed a password to open.
+    pub encrypted: bool,
     pub pages: Vec<RenditionPage>,
 }
 
@@ -200,6 +218,8 @@ impl Rendition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportOutcome {
+    /// See [`Rendition::password_protected`]: never stored, and each export converts again.
+    pub password_protected: bool,
     pub page_count: u32,
     pub not_converted: Vec<u32>,
 }
@@ -272,6 +292,7 @@ impl Converter {
     ) -> Result<Rendition, ConvertError> {
         self.run(
             pdf,
+            Mode::TextLayer,
             None,
             limits,
             Some(hook),
@@ -288,7 +309,18 @@ impl Converter {
         hook: &str,
         control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
-        self.run(pdf, None, limits, Some(hook), control)
+        self.run(pdf, Mode::TextLayer, None, limits, Some(hook), control)
+    }
+
+    /// Opens the PDF without converting a page: its page count and protection, or why it
+    /// is refused. The password, if any, comes from the control.
+    pub fn inspect(
+        &self,
+        pdf: &[u8],
+        limits: Limits,
+        control: &Control<'_>,
+    ) -> Result<Rendition, ConvertError> {
+        self.run(pdf, Mode::Inspect, None, limits, None, control)
     }
 
     /// Converts the given 1-based pages (`None`: all) of a saved PDF.
@@ -300,6 +332,7 @@ impl Converter {
     ) -> Result<Rendition, ConvertError> {
         self.run(
             pdf,
+            Mode::TextLayer,
             pages,
             limits,
             None,
@@ -315,7 +348,7 @@ impl Converter {
         limits: Limits,
         control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
-        self.run(pdf, pages, limits, None, control)
+        self.run(pdf, Mode::TextLayer, pages, limits, None, control)
     }
 
     /// Converts the PDF and writes the `.md` file. Nothing is written unless every
@@ -352,6 +385,7 @@ impl Converter {
             &control.token,
         )?;
         Ok(ExportOutcome {
+            password_protected: rendition.password_protected,
             page_count: rendition.pages.len() as u32,
             not_converted: rendition.not_converted_pages(),
         })
@@ -360,6 +394,7 @@ impl Converter {
     fn run(
         &self,
         pdf: &[u8],
+        mode: Mode,
         pages: Option<&[u32]>,
         limits: Limits,
         test_hook: Option<&str>,
@@ -373,13 +408,26 @@ impl Converter {
             let _ = test_hook;
             None
         };
-        let limits = self.limits.unwrap_or(limits);
+        // Inspecting never recognizes anything, so it keeps the light limits and the plain mode.
+        let (mode, limits) = if mode == Mode::Inspect {
+            (mode, limits)
+        } else {
+            (
+                if mode == Mode::TextLayer {
+                    self.mode
+                } else {
+                    mode
+                },
+                self.limits.unwrap_or(limits),
+            )
+        };
         let request = Request {
             version: PROTOCOL_VERSION,
-            mode: self.mode,
+            mode,
             pages: pages.map(<[u32]>::to_vec),
             limits,
             pdf_length: pdf.len() as u64,
+            password: control.password.clone(),
             test_hook: test_hook.map(str::to_owned),
         };
         let workdir = tempfile::tempdir().map_err(|e| ConvertError::Unavailable(e.to_string()))?;
@@ -433,7 +481,7 @@ impl Converter {
             .stdout
             .take()
             .ok_or_else(|| ConvertError::Unavailable("no output pipe".into()))?;
-        let header =
+        let mut header =
             serde_json::to_string(request).map_err(|e| ConvertError::Unavailable(e.to_string()))?;
         let started = Instant::now();
         let mut deadline = started + Duration::from_secs(limits.wall_seconds);
@@ -447,6 +495,8 @@ impl Converter {
                     .write_all(header.as_bytes())
                     .and_then(|()| stdin.write_all(b"\n"))
                     .and_then(|()| stdin.write_all(pdf));
+                // The header line holds the password.
+                wipe(&mut header);
             });
             scope.spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -510,6 +560,8 @@ impl Converter {
 
 #[derive(Default)]
 struct Collected {
+    password_protected: bool,
+    encrypted: bool,
     page_count: Option<u32>,
     converter: String,
     ocr: Option<OcrIdentity>,
@@ -525,7 +577,11 @@ impl Collected {
                 page_count,
                 converter,
                 ocr,
+                password_protected,
+                encrypted,
             } => {
+                self.password_protected = password_protected;
+                self.encrypted = encrypted;
                 self.page_count = Some(page_count);
                 self.converter = converter;
                 self.ocr = ocr;
@@ -541,6 +597,7 @@ impl Collected {
             return Err(match reason {
                 Refusal::CopyProhibited => ConvertError::CopyProhibited,
                 Refusal::PasswordRequired => ConvertError::PasswordRequired,
+                Refusal::IncorrectPassword => ConvertError::IncorrectPassword,
                 Refusal::Unreadable => ConvertError::Unreadable,
                 Refusal::OcrUnavailable => ConvertError::Unavailable(
                     detail.unwrap_or_else(|| "text recognition is not available".into()),
@@ -553,6 +610,8 @@ impl Collected {
                 page_count,
                 converter: self.converter,
                 ocr: self.ocr,
+                password_protected: self.password_protected,
+                encrypted: self.encrypted,
                 pages: self.pages,
             }),
             _ => Err(ConvertError::Crashed),
