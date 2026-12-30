@@ -27,6 +27,7 @@ describe('tagged release workflow', () => {
     expect(workflow).toContain('--bundles nsis,msi');
     expect(workflow).toContain('--bundles deb,rpm,appimage');
     expect(workflow).toContain('uses: tauri-apps/tauri-action@v1');
+    expect(workflow).toContain('node scripts/check-packaged-converter.mjs');
     expect(workflow).toContain(
       ['releaseId: $', '{{ needs.create-release.outputs.release_id }}'].join(''),
     );
