@@ -264,6 +264,17 @@ pub struct ExportOutcome {
     pub low_confidence: Vec<u32>,
 }
 
+/// What converting pages into the store did: counts and page numbers, never text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredPages {
+    pub page_count: u32,
+    /// Pages converted by this request; the rest of those asked for were stored already.
+    pub converted_pages: u32,
+    pub not_converted: Vec<u32>,
+    pub low_confidence: Vec<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Converter {
     helper: PathBuf,
@@ -486,6 +497,25 @@ impl Converter {
             converted_pages,
             document: found.document.clone(),
             fingerprints: None,
+        })
+    }
+
+    /// Converts and stores whichever of the requested pages (`None`: all) are not stored yet,
+    /// writing no file. A PDF that needs a password fails unless the control holds one, and
+    /// then nothing is kept.
+    pub fn store_pages(
+        &self,
+        pdf: &[u8],
+        pages: Option<&[u32]>,
+        limits: Limits,
+        control: &Control<'_>,
+    ) -> Result<StoredPages, ConvertError> {
+        let rendition = self.convert_controlled(pdf, pages, limits, control)?;
+        Ok(StoredPages {
+            page_count: rendition.page_count,
+            converted_pages: rendition.converted_pages,
+            not_converted: rendition.not_converted_pages(),
+            low_confidence: rendition.low_confidence_pages(),
         })
     }
 
