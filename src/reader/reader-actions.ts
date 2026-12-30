@@ -1,6 +1,7 @@
 import type { ViewMode } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
 import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from '../scripts/filters';
+import type { MarkdownConverter } from './markdown-rendition';
 import { createDocumentQuery, type DocumentQuery, type DocumentRuntime } from './document-queries';
 import type {
   AnnotationEdit,
@@ -277,6 +278,7 @@ interface CreateReaderActionsOptions {
   projection: ReaderProjection;
   externalLinkAdapter?: ExternalLinkAdapter;
   printAdapter?: PrintAdapter;
+  markdownConverter?: MarkdownConverter;
   pdfSaveAdapter?: NativePdfSaveAdapter;
   recoveryDraftAdapter?: RecoveryDraftAdapter;
   reopenDocument?: (filePath: string) => Promise<void>;
@@ -490,6 +492,7 @@ export function createReaderActions({
   projection,
   externalLinkAdapter,
   printAdapter,
+  markdownConverter,
   pdfSaveAdapter,
   recoveryDraftAdapter,
   chooseUnsavedDocument,
@@ -2268,6 +2271,7 @@ export function createReaderActions({
         filePath: targetPath,
         generation: queryGeneration,
         runtime: registered.runtime,
+        markdownConverter,
         isCurrent: () => {
           const current = runtimes.get(targetPath);
           return (
