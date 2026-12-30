@@ -21,6 +21,7 @@ function setup({
   const coordinator = createRenditionCoordinator();
   const exportCalls: ExportCall[] = [];
   const notices: [string, string][] = [];
+  const checks: unknown[] = [];
   const requestRange = vi.fn(
     async (_request: { passwordProtected: false; pageCount: number; signal: AbortSignal }) => range,
   );
@@ -41,8 +42,9 @@ function setup({
     requestRange: requestRange as never,
     requestPassword: async () => null,
     notify: (message, kind) => notices.push([message, kind]),
+    showPagesToCheck: (list) => checks.push(list),
   });
-  return { coordinator, flow, exportCalls, notices, requestRange };
+  return { coordinator, flow, exportCalls, notices, requestRange, checks };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -55,7 +57,12 @@ describe('Export as Markdown flow', () => {
     expect(requestRange).toHaveBeenCalledWith(expect.objectContaining({ pageCount: 12 }));
     expect(exportCalls[0]?.options.fileName).toBe('report.md');
     expect(exportCalls[0]?.options.pages).toBeUndefined();
-    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 12, notConverted: [] });
+    exportCalls[0]?.resolve({
+      passwordProtected: false,
+      pageCount: 12,
+      notConverted: [],
+      lowConfidence: [],
+    });
     await running;
     expect(notices).toEqual([['Exported 12 pages as Markdown.', 'info']]);
   });
@@ -67,10 +74,15 @@ describe('Export as Markdown flow', () => {
     const running = flow.start();
     await settle();
     expect(exportCalls[0]?.options.pages).toEqual([3, 4, 5]);
-    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 3, notConverted: [4] });
+    exportCalls[0]?.resolve({
+      passwordProtected: false,
+      pageCount: 3,
+      notConverted: [4],
+      lowConfidence: [],
+    });
     await running;
     expect(notices[0]?.[0]).toBe(
-      'Exported 3 pages as Markdown. 1 page could not be converted (page 4).',
+      'Exported 3 pages as Markdown. 1 page could not be converted (page 4). See the list of pages to check.',
     );
   });
 
@@ -112,7 +124,12 @@ describe('Export as Markdown flow', () => {
       ['An export is already running. Wait for it or cancel it first.', 'info'],
     ]);
     expect(exportCalls).toHaveLength(1);
-    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 12, notConverted: [] });
+    exportCalls[0]?.resolve({
+      passwordProtected: false,
+      pageCount: 12,
+      notConverted: [],
+      lowConfidence: [],
+    });
     await first;
   });
 
@@ -152,6 +169,7 @@ describe('Export as Markdown flow', () => {
           request.signal.addEventListener('abort', () => resolve(null));
         }),
       notify: () => undefined,
+      showPagesToCheck: () => undefined,
     });
     const running = flow.start();
     await settle();
@@ -179,6 +197,7 @@ describe('Export as Markdown flow', () => {
         }),
       requestRange: async () => ({ ok: true, pages: null, count: 3 }),
       notify: () => undefined,
+      showPagesToCheck: () => undefined,
     });
     const running = flow.start();
     await settle();
@@ -205,8 +224,61 @@ describe('Export as Markdown flow', () => {
     await settle();
     const cancelling = coordinator.cancel();
     // The native side had already published the file, so the call resolves normally.
-    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 12, notConverted: [] });
+    exportCalls[0]?.resolve({
+      passwordProtected: false,
+      pageCount: 12,
+      notConverted: [],
+      lowConfidence: [],
+    });
     await Promise.all([running, cancelling]);
     expect(notices[notices.length - 1]).toEqual(['Exported 12 pages as Markdown.', 'info']);
+  });
+
+  it('lists pages to check after an export, failed pages apart from doubtful ones', async () => {
+    const { flow, exportCalls, notices, checks } = setup();
+    const running = flow.start();
+    await settle();
+    exportCalls[0]?.resolve({
+      passwordProtected: false,
+      pageCount: 12,
+      notConverted: [4],
+      lowConfidence: [2, 3, 9],
+    });
+    await running;
+    expect(checks).toEqual([
+      {
+        filePath: '/docs/report.pdf',
+        title: 'report.pdf',
+        failed: [4],
+        lowConfidence: [2, 3, 9],
+      },
+    ]);
+    expect(notices[0]?.[0]).toBe(
+      'Exported 12 pages as Markdown. 1 page could not be converted (page 4). 3 pages may contain errors. See the list of pages to check.',
+    );
+  });
+
+  it('shows no list when nothing needs checking', async () => {
+    const { flow, exportCalls, checks, notices } = setup();
+    const running = flow.start();
+    await settle();
+    exportCalls[0]?.resolve({
+      passwordProtected: false,
+      pageCount: 12,
+      notConverted: [],
+      lowConfidence: [],
+    });
+    await running;
+    expect(checks).toEqual([]);
+    expect(notices).toEqual([['Exported 12 pages as Markdown.', 'info']]);
+  });
+
+  it('shows no list for a cancelled or failed export', async () => {
+    const { flow, exportCalls, checks } = setup();
+    const running = flow.start();
+    await settle();
+    exportCalls[0]?.reject(new MarkdownConversionError('crashed', 'The converter stopped.'));
+    await running;
+    expect(checks).toEqual([]);
   });
 });

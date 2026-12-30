@@ -255,6 +255,22 @@
 
         <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
+        <div class="conversion-region">
+        <!-- Pages to check after an export (src/app/pages-to-check.ts): not modal; stays until dismissed. -->
+        <section
+            id="pages-to-check"
+            class="pages-to-check"
+            aria-labelledby="pages-to-check-title"
+            hidden
+        >
+            <div class="pages-to-check-header">
+                <h2 id="pages-to-check-title"></h2>
+                <button type="button" class="dialog-secondary" data-pages-to-check-close aria-label="Dismiss the list of pages to check">Dismiss</button>
+            </div>
+            <p class="pages-to-check-note">Pages marked “could not be converted” have no text in the file. Pages that may contain errors were read with low confidence.</p>
+            <div class="pages-to-check-groups"></div>
+        </section>
+
         <!-- Progress of Markdown conversion (src/app/rendition-progress.ts): not modal, so reading goes on. -->
         <div
             id="rendition-progress"
@@ -269,6 +285,7 @@
             <button type="button" class="dialog-secondary" data-rendition-cancel>Cancel</button>
         </div>
         <div id="rendition-progress-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+        </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
 </body>

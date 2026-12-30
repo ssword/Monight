@@ -56,7 +56,7 @@ describe('Tauri Markdown converter', () => {
           channel.onmessage({ done: 1 });
           channel.onmessage({ done: 2 });
         }
-        return { pageCount: 2, notConverted: [] } as never;
+        return { pageCount: 2, notConverted: [], lowConfidence: [] } as never;
       }, create);
       await converter.exportMarkdown('s', 'd', { onProgress: (done) => seen.push(done) });
       expect(seen).toEqual([1, 2]);
@@ -103,7 +103,7 @@ describe('Tauri Markdown converter', () => {
       const ids: unknown[] = [];
       const converter = createTauriMarkdownConverter(async (_command, args) => {
         ids.push(args?.exportId);
-        return { pageCount: 1, notConverted: [] } as never;
+        return { pageCount: 1, notConverted: [], lowConfidence: [] } as never;
       }, create);
       await converter.exportMarkdown('s', 'd');
       await converter.exportMarkdown('s', 'd');
