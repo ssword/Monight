@@ -187,7 +187,10 @@ const shapesBody = `<div style="position:absolute;left:120px;top:140px;width:420
 /** Blurred loops that look a little like writing: the engine reads many characters, none surely. */
 function scribbleBody() {
   let seed = 5;
-  const next = (span) => ((seed = (seed * 16807) % 2147483647) / 2147483647) * span;
+  const next = (span) => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed / 2147483647) * span;
+  };
   const [columns, rows, size] = [11, 6, 60];
   const paths = [];
   for (let row = 0; row < rows; row += 1) {
