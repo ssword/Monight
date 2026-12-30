@@ -149,7 +149,7 @@ pub fn fingerprint(document: &Document) -> Pages {
 /// taken from the leaf, the page from its `/P` or from the page whose `/Annots` lists it.
 /// A page's digest covers every such field on it, whatever the order they are listed in.
 /// `None`: the tree is past the budget.
-fn form_values(
+pub fn form_values(
     document: &Document,
     pages: &std::collections::BTreeMap<u32, ObjectId>,
 ) -> Option<HashMap<u32, Digest>> {
