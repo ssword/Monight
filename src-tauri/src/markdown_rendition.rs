@@ -524,6 +524,11 @@ impl Converter {
             },
         )?;
         let wanted = wanted_pages(pages, found.page_count);
+        if found.password_protected {
+            // Nothing derived from it is kept, not even its identity.
+            found.fingerprints = None;
+            found.document = None;
+        }
         let prints: Option<HashMap<u32, PageFingerprint>> = found
             .fingerprints
             .take()

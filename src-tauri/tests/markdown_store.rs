@@ -2,7 +2,7 @@
 //! real helper and a temporary store: what a request returns and how much work it did, never
 //! how the store lays out its files.
 
-use monight_lib::markdown_protocol::{Limits, PageStatus};
+use monight_lib::markdown_protocol::{Limits, PageSource, PageStatus};
 use monight_lib::markdown_rendition::{Converter, Rendition, Store};
 
 fn helper() -> std::path::PathBuf {
@@ -522,4 +522,478 @@ fn pages_survive_the_saves_of_other_readers_that_rewrite_the_whole_file() {
         None,
     );
     assert_eq!((counts(&before), counts(&after)), ((0, 3), (3, 0)));
+}
+
+// ---- a page is stored only under the rules that make its text current ----
+
+fn recognizing(home: &std::path::Path) -> Converter {
+    let helper: std::path::PathBuf = helper();
+    if let Err(message) = monight_lib::ocr_runtime::locate(&helper) {
+        panic!(
+            "OCR tests need the runtime files: {message}.\nFetch them with: {}",
+            monight_lib::ocr_runtime::FETCH_COMMAND
+        );
+    }
+    Converter::new(helper)
+        .recognizing()
+        .storing_in(Store::open(home.join("store")))
+}
+
+fn convert_ocr(converter: &Converter, pdf: &[u8], pages: Option<&[u32]>) -> Rendition {
+    converter
+        .convert(pdf, pages, Limits::OCR)
+        .expect("converts")
+}
+
+#[test]
+fn a_page_that_needs_ocr_is_not_stored_by_a_converter_that_cannot_recognize_it() {
+    use monight_lib::markdown_rendition::{CancelToken, Control};
+    let home = tempfile::tempdir().unwrap();
+    let text_only = storing(home.path());
+    let first = convert(&text_only, &report(), None);
+    assert_eq!(counts(&first), (0, 3));
+    assert_eq!(first.pages[3].status, PageStatus::NotConverted);
+    let control = Control::new(CancelToken::default());
+    assert_eq!(
+        text_only
+            .missing_pages(&report(), None, &control)
+            .unwrap()
+            .pages,
+        vec![4]
+    );
+
+    // Recognizing converts the one page that is missing, and a converter that cannot recognize
+    // then uses what was recognized.
+    let recognizing = recognizing(home.path());
+    let second = convert_ocr(&recognizing, &report(), None);
+    assert_eq!(counts(&second), (3, 1));
+    assert_eq!(second.pages[3].status, PageStatus::Converted);
+    let third = convert(&text_only, &report(), None);
+    assert_eq!(counts(&third), (4, 0));
+    assert_eq!(third.pages[3], second.pages[3]);
+    assert!(text_only
+        .missing_pages(&report(), None, &control)
+        .unwrap()
+        .pages
+        .is_empty());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_converter_update_refreshes_text_pages_and_an_ocr_update_refreshes_recognized_pages() {
+    let home = tempfile::tempdir().unwrap();
+    let now = recognizing(home.path());
+    assert_eq!(counts(&convert_ocr(&now, &report(), None)), (0, 4));
+    assert_eq!(counts(&convert_ocr(&now, &report(), None)), (4, 0));
+
+    // A new converter: the three text pages are converted again, the recognized one is not.
+    let updated = recognizing(home.path()).with_helper_hook("converter=pdf-inspector 99.0.0");
+    assert_eq!(counts(&convert_ocr(&updated, &report(), None)), (1, 3));
+
+    // New OCR page handling: the recognized page is converted again, the text pages are not.
+    let handled =
+        recognizing(home.path()).with_helper_hook("converter=pdf-inspector 99.0.0;ocrhandling=77");
+    assert_eq!(counts(&convert_ocr(&handled, &report(), None)), (3, 1));
+    assert_eq!(counts(&convert_ocr(&handled, &report(), None)), (4, 0));
+}
+
+#[test]
+fn rotating_a_page_converts_it_again_only_when_it_was_recognized() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = recognizing(home.path());
+    let first = convert_ocr(&converter, &report(), None);
+    assert_eq!(counts(&first), (0, 4));
+    // Page 3 is a text page and page 4 a scan.
+    let rotated_text = convert_ocr(&converter, &with_rotation(&report(), 3, 90), None);
+    assert_eq!(counts(&rotated_text), (4, 0));
+    let rotated_scan = convert_ocr(&converter, &with_rotation(&report(), 4, 90), None);
+    assert_eq!(counts(&rotated_scan), (3, 1));
+    // Turned back, the result recognized at that rotation is still there.
+    let upright = convert_ocr(&converter, &report(), None);
+    assert_eq!(counts(&upright), (4, 0));
+}
+
+#[test]
+fn going_back_to_the_automatic_choice_converts_a_page_recognized_only_because_all_were() {
+    let home = tempfile::tempdir().unwrap();
+    let signed = fixture("protected-documents/digitally-signed.pdf");
+    let automatic = recognizing(home.path());
+    let everything = recognizing(home.path()).recognizing_every_page();
+    assert_eq!(
+        counts(&convert_ocr(&automatic, &signed, Some(&[1]))),
+        (0, 1)
+    );
+    let forced = convert_ocr(&everything, &signed, Some(&[1]));
+    assert_eq!(
+        counts(&forced),
+        (0, 1),
+        "the Text Layer result is not enough"
+    );
+    assert_eq!(forced.pages[0].source, Some(PageSource::RecognizedText));
+    assert_eq!(
+        counts(&convert_ocr(&everything, &signed, Some(&[1]))),
+        (1, 0)
+    );
+    let back = convert_ocr(&automatic, &signed, Some(&[1]));
+    assert_eq!(
+        counts(&back),
+        (0, 1),
+        "the mistaken OCR run is not permanent"
+    );
+    assert_eq!(back.pages[0].source, Some(PageSource::TextLayer));
+}
+
+#[test]
+fn a_scan_recognized_with_every_page_is_kept_when_going_back_to_automatic() {
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-statement.pdf");
+    let automatic = recognizing(home.path());
+    let everything = recognizing(home.path()).recognizing_every_page();
+    assert_eq!(counts(&convert_ocr(&everything, &scan, Some(&[1]))), (0, 1));
+    assert_eq!(counts(&convert_ocr(&automatic, &scan, Some(&[1]))), (1, 0));
+    assert_eq!(counts(&convert_ocr(&everything, &scan, Some(&[1]))), (1, 0));
+}
+
+// ---- password-protected Documents leave nothing ----
+
+fn with_password(password: &str) -> monight_lib::markdown_rendition::Control<'static> {
+    use monight_lib::markdown_rendition::{CancelToken, Control, Password};
+    Control::new(CancelToken::default()).with_password(Password::new(password))
+}
+
+const PASSWORD: &str = "monight-test-password";
+
+#[test]
+fn nothing_of_a_password_protected_document_is_written_not_even_a_name() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = recognizing(home.path());
+    let text = fixture("protected-documents/password-encrypted.pdf");
+    let scan = fixture("ocr/scanned-password-encrypted.pdf");
+    for (pdf, pages) in [(&text, None), (&scan, Some(&[1u32][..]))] {
+        for _ in 0..2 {
+            let rendition = converter
+                .convert_controlled(pdf, pages, Limits::OCR, &with_password(PASSWORD))
+                .expect("converts");
+            assert!(rendition.password_protected);
+            assert!(rendition.converted_pages >= 1);
+            assert_eq!((rendition.stored_pages, rendition.document), (0, None));
+        }
+    }
+    let missing = converter
+        .missing_pages(&text, None, &with_password(PASSWORD))
+        .unwrap();
+    assert!(missing.password_protected);
+    assert_eq!(missing.pages.len(), 3);
+    assert_eq!(missing.document, None);
+    // Every file in the store folder, and anywhere else under the temporary home.
+    let everything: Vec<_> = walk(home.path());
+    assert!(everything.is_empty(), "files were written: {everything:?}");
+}
+
+fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn encrypted_report(user: &str) -> Vec<u8> {
+    use lopdf_helper::{EncryptionState, EncryptionVersion, Permissions};
+    let mut document = load(&report());
+    let id = Object::string_literal(b"0123456789abcdef".to_vec());
+    document.trailer.set("ID", vec![id.clone(), id]);
+    let state = EncryptionState::try_from(EncryptionVersion::V2 {
+        document: &document,
+        owner_password: "owner-secret",
+        user_password: user,
+        key_length: 128,
+        permissions: Permissions::all(),
+    })
+    .unwrap();
+    document.encrypt(&state).unwrap();
+    save(document)
+}
+
+#[test]
+fn an_encrypted_document_that_opens_without_a_password_is_stored_like_any_other() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let first = convert(&converter, &encrypted_report(""), None);
+    assert!(!first.password_protected);
+    assert_eq!(counts(&first), (0, 3));
+    assert_eq!(
+        counts(&convert(&converter, &encrypted_report(""), None)),
+        (3, 0)
+    );
+    // It is the same Document as its unencrypted self.
+    assert_eq!(counts(&convert(&converter, &report(), None)), (3, 0));
+}
+
+// ---- the store is private, tolerant and shared safely ----
+
+#[cfg(unix)]
+#[test]
+fn the_store_is_private_to_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    convert(&storing(home.path()), &report(), None);
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&home.path().join("store")), 0o700);
+    let files = store_files(home.path());
+    assert!(!files.is_empty());
+    for (path, _) in files {
+        assert_eq!(mode(&path), 0o600, "{path:?}");
+    }
+}
+
+#[test]
+fn no_staged_file_is_left_behind_and_no_name_or_path_is_written() {
+    let home = tempfile::tempdir().unwrap();
+    let named = home.path().join("Private Tax Return 2026.pdf");
+    std::fs::write(&named, report()).unwrap();
+    convert(&storing(home.path()), &std::fs::read(&named).unwrap(), None);
+    for (path, bytes) in store_files(home.path()) {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("p-") || name.starts_with("d-"), "{name}");
+        for needle in [
+            &b"Tax Return"[..],
+            b"Private",
+            home.path().to_string_lossy().as_bytes(),
+        ] {
+            assert!(
+                !bytes.windows(needle.len()).any(|w| w == needle),
+                "{name} holds {:?}",
+                String::from_utf8_lossy(needle)
+            );
+        }
+    }
+}
+
+#[test]
+fn damaged_stored_pages_are_converted_again_without_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let first = convert(&converter, &report(), None);
+    for (index, (path, bytes)) in store_files(home.path()).into_iter().enumerate() {
+        match index % 4 {
+            0 => std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap(),
+            1 => std::fs::write(&path, b"").unwrap(),
+            2 => {
+                let mut flipped = bytes.clone();
+                let at = flipped.len() - 5;
+                flipped[at] ^= 0x55;
+                std::fs::write(&path, flipped).unwrap();
+            }
+            _ => std::fs::write(&path, vec![0xff; 300]).unwrap(),
+        }
+    }
+    let again = convert(&converter, &report(), None);
+    assert_eq!(counts(&again), (0, 3));
+    assert_eq!(again.pages, first.pages);
+    assert_eq!(counts(&convert(&converter, &report(), None)), (3, 0));
+}
+
+#[test]
+fn a_stored_page_copied_under_another_content_name_is_not_trusted() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    convert(&converter, &report(), None);
+    let mut pages: Vec<_> = store_files(home.path())
+        .into_iter()
+        .filter(|(p, _)| p.file_name().unwrap().to_string_lossy().starts_with("p-"))
+        .collect();
+    pages.sort();
+    // Page files swap names: each now holds another page's text.
+    std::fs::write(&pages[0].0, &pages[1].1).unwrap();
+    let again = convert(&converter, &report(), None);
+    assert_eq!(counts(&again), (2, 1));
+}
+
+#[test]
+fn two_requests_at_once_share_the_store_safely() {
+    let home = tempfile::tempdir().unwrap();
+    let reference = convert(&storing(home.path()), &report(), None);
+    let other = tempfile::tempdir().unwrap();
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    // Every thread is its own reader of the same folder, like another window.
+                    let converter = storing(other.path());
+                    (0..3)
+                        .map(|_| convert(&converter, &report(), None))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for job in jobs {
+            for rendition in job.join().unwrap() {
+                assert_eq!(rendition.pages, reference.pages);
+            }
+        }
+    });
+    assert_eq!(
+        counts(&convert(&storing(other.path()), &report(), None)),
+        (3, 0)
+    );
+}
+
+// ---- hostile PDFs ----
+
+/// A zlib stream that inflates to `length` zero bytes, written by hand so building it is cheap.
+fn zeros_inflating_to(length: u64) -> Vec<u8> {
+    struct Bits(Vec<u8>, u32);
+    impl Bits {
+        fn bit(&mut self, bit: u32) {
+            if self.1 % 8 == 0 {
+                self.0.push(0);
+            }
+            *self.0.last_mut().unwrap() |= (bit as u8) << (self.1 % 8);
+            self.1 += 1;
+        }
+        fn code(&mut self, code: u32, bits: u32) {
+            for shift in (0..bits).rev() {
+                self.bit((code >> shift) & 1);
+            }
+        }
+    }
+    let mut out = Bits(vec![0x78, 0x01], 16);
+    out.bit(1); // last block
+    out.bit(1); // fixed codes
+    out.bit(0);
+    out.code(0x30, 8); // a literal zero
+    let mut left = length - 1;
+    while left >= 258 {
+        out.code(0b1100_0101, 8); // length 258
+        out.code(0, 5); // distance 1
+        left -= 258;
+    }
+    for _ in 0..left {
+        out.code(0x30, 8);
+    }
+    out.code(0, 7); // end of block
+    let mut bytes = out.0;
+    let adler = (((length % 65521) as u32) << 16) | 1;
+    bytes.extend_from_slice(&adler.to_be_bytes());
+    bytes
+}
+
+fn with_resource_added(
+    pdf: &[u8],
+    page: u32,
+    add: impl FnOnce(&mut Document) -> Object,
+) -> Vec<u8> {
+    let mut document = load(pdf);
+    let id = document.get_pages()[&page];
+    let extra = add(&mut document);
+    let page = document.get_dictionary_mut(id).unwrap();
+    let mut resources = page.get(b"Resources").unwrap().as_dict().unwrap().clone();
+    resources.set("Extra", extra);
+    page.set("Resources", resources);
+    save(document)
+}
+
+#[test]
+fn reference_cycles_and_missing_objects_do_not_stop_a_page_from_being_stored() {
+    let hostile = with_resource_added(&built_bytes(), 2, |document| {
+        let (a, b) = (document.new_object_id(), document.new_object_id());
+        let (x, y) = (document.new_object_id(), document.new_object_id());
+        document.objects.insert(
+            a,
+            Object::Dictionary(dictionary! {
+                "Itself" => a, "Next" => b, "Gone" => Object::Reference((9999, 0)),
+            }),
+        );
+        document
+            .objects
+            .insert(b, Object::Dictionary(dictionary! { "Back" => a }));
+        document.objects.insert(x, Object::Reference(y));
+        document.objects.insert(y, Object::Reference(x));
+        Object::Dictionary(dictionary! { "A" => a, "Loop" => x })
+    });
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    assert_eq!(counts(&convert(&converter, &hostile, None)), (0, 3));
+    assert_eq!(counts(&convert(&converter, &hostile, None)), (3, 0));
+}
+
+fn built_bytes() -> Vec<u8> {
+    save(built(&LINES, false, "Helvetica").0)
+}
+
+#[test]
+fn a_page_pointing_back_at_the_page_tree_is_not_made_of_the_other_pages() {
+    let pointing = |note: &str| {
+        let mut document = load(&built_bytes());
+        let ids: Vec<_> = document.get_pages().values().copied().collect();
+        let font = {
+            let resources = document
+                .get_dictionary(ids[0])
+                .unwrap()
+                .get(b"Resources")
+                .unwrap();
+            let fonts = resources
+                .as_dict()
+                .unwrap()
+                .get(b"Font")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            fonts.get(b"F1").unwrap().as_reference().unwrap()
+        };
+        // A font that names its page: through it the first page would reach every other.
+        document
+            .get_dictionary_mut(font)
+            .unwrap()
+            .set("Owner", ids[0]);
+        document
+            .get_dictionary_mut(ids[2])
+            .unwrap()
+            .set("Title", Object::string_literal(note));
+        save(document)
+    };
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    convert(&converter, &pointing("one"), None);
+    // Changing something on the third page that the fingerprint does not read changes nothing.
+    assert_eq!(counts(&convert(&converter, &pointing("two"), None)), (3, 0));
+}
+
+#[test]
+fn a_decompression_bomb_among_a_pages_resources_is_hashed_without_being_inflated() {
+    let bomb = with_resource_added(&built_bytes(), 2, |document| {
+        let stream = Stream::new(
+            dictionary! { "Filter" => "FlateDecode", "Subtype" => "Image" },
+            zeros_inflating_to(200 * 1024 * 1024),
+        );
+        Object::Reference(document.add_object(stream))
+    });
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    assert_eq!(counts(&convert(&converter, &bomb, None)), (0, 3));
+    assert_eq!(counts(&convert(&converter, &bomb, None)), (3, 0));
+}
+
+#[test]
+fn a_page_nested_past_the_budget_is_converted_but_never_stored() {
+    let deep = with_resource_added(&built_bytes(), 2, |document| {
+        let mut inner = document.add_object(dictionary! { "End" => 1 });
+        for _ in 0..400 {
+            inner = document.add_object(dictionary! { "Inner" => inner });
+        }
+        Object::Reference(inner)
+    });
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let first = convert(&converter, &deep, None);
+    assert_eq!(counts(&first), (0, 3));
+    assert_eq!(first.pages.len(), 3);
+    assert_eq!(counts(&convert(&converter, &deep, None)), (2, 1));
 }

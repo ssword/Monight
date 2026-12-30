@@ -20,6 +20,15 @@ fn recovery_draft_root(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Where converted pages are kept: private app data, apart from Recovery Drafts and from
+/// everything Clear Reading History touches.
+fn markdown_store(app: &AppHandle) -> Result<crate::markdown_store::Store, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|path| crate::markdown_store::Store::open(path.join("markdown-renditions")))
+        .map_err(|error| error.to_string())
+}
+
 fn require_main_reader(window: &tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
         Ok(())
@@ -1131,12 +1140,16 @@ pub async fn markdown_rendition(
     let source = writer
         .source(&source_token)
         .map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
+    let store = markdown_store(window.app_handle())
+        .map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::markdown_rendition::Converter::beside_executable()?.convert(
-            &source.bytes,
-            pages.as_deref(),
-            crate::markdown_protocol::Limits::TEXT_LAYER,
-        )
+        crate::markdown_rendition::Converter::beside_executable()?
+            .storing_in(store)
+            .convert(
+                &source.bytes,
+                pages.as_deref(),
+                crate::markdown_protocol::Limits::TEXT_LAYER,
+            )
     })
     .await
     .map_err(|e| crate::markdown_rendition::ConvertError::Unavailable(e.to_string()))?
@@ -1317,6 +1330,7 @@ pub async fn export_markdown(
     let destination = destinations
         .take(&destination_token)
         .map_err(ConvertError::Unavailable)?;
+    let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let exports = app.state::<MarkdownExports>();
@@ -1327,13 +1341,15 @@ pub async fn export_markdown(
         if let Some(password) = password {
             control = control.with_password(crate::markdown_rendition::Password::new(password));
         }
-        crate::markdown_rendition::Converter::beside_executable()?.export_controlled(
-            &source.bytes,
-            pages.as_deref(),
-            crate::markdown_protocol::Limits::TEXT_LAYER,
-            &destination,
-            &control,
-        )
+        crate::markdown_rendition::Converter::beside_executable()?
+            .storing_in(store)
+            .export_controlled(
+                &source.bytes,
+                pages.as_deref(),
+                crate::markdown_protocol::Limits::TEXT_LAYER,
+                &destination,
+                &control,
+            )
     })
     .await
     .map_err(|e| ConvertError::Unavailable(e.to_string()))?
