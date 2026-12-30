@@ -766,6 +766,21 @@ fn a_clean_page_and_a_blank_page_are_not_listed() {
     assert!(!doubtful().low_confidence_pages().contains(&3));
 }
 
+/// Below the confidence a blank page or a picture reads at, but with far more characters than
+/// either: missing text is never silent.
+#[test]
+fn a_page_of_many_characters_read_with_very_little_confidence_is_kept_and_listed() {
+    let unreadable = recognizing()
+        .convert(&fixture("scanned-unreadable.pdf"), None, Limits::OCR)
+        .unwrap();
+    let page = page(&unreadable, 1);
+    assert_eq!(page.status, PageStatus::Converted);
+    assert!(page.markdown.chars().count() > 3, "{:?}", page.markdown);
+    let confidence = page.confidence.expect("confidence");
+    assert!(confidence < 0.3, "not the case under test: {confidence}");
+    assert_eq!(unreadable.low_confidence_pages(), vec![1]);
+}
+
 #[test]
 fn an_export_says_which_pages_are_doubtful() {
     let folder = tempfile::tempdir().unwrap();

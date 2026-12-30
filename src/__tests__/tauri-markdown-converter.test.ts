@@ -61,7 +61,10 @@ describe('Tauri Markdown converter', () => {
     await pending;
     expect(seen).toEqual([1]);
     expect(calls[0]?.[1]).toMatchObject({ sourceToken: 's', pages: [1] });
-    expect(calls[1]).toEqual(['cancel_markdown_export', { exportId: calls[0]?.[1].exportId }]);
+    expect(calls[1]).toEqual([
+      'cancel_markdown_conversion',
+      { conversionId: calls[0]?.[1].conversionId },
+    ]);
   });
 
   describe('exporting with progress and cancel', () => {
@@ -111,9 +114,9 @@ describe('Tauri Markdown converter', () => {
       controller.abort();
       await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
       const started = calls.find(([command]) => command === 'export_markdown');
-      const stopped = calls.find(([command]) => command === 'cancel_markdown_export');
-      expect(stopped?.[1].exportId).toBeDefined();
-      expect(stopped?.[1].exportId).toBe(started?.[1].exportId);
+      const stopped = calls.find(([command]) => command === 'cancel_markdown_conversion');
+      expect(stopped?.[1].conversionId).toBeDefined();
+      expect(stopped?.[1].conversionId).toBe(started?.[1].conversionId);
     });
 
     it('tells an export the reader’s choice about recognizing every page, or that they made none', async () => {
@@ -146,7 +149,7 @@ describe('Tauri Markdown converter', () => {
       const { create } = channelFactory();
       const ids: unknown[] = [];
       const converter = createTauriMarkdownConverter(async (_command, args) => {
-        ids.push(args?.exportId);
+        ids.push(args?.conversionId);
         return { pageCount: 1, notConverted: [], lowConfidence: [] } as never;
       }, create);
       await converter.exportMarkdown('s', 'd');
@@ -200,11 +203,11 @@ describe('Tauri Markdown converter', () => {
     stop.abort();
     finish();
     expect(await running).toEqual({ waitingForPower: true });
-    const exportId = calls[0]?.[1].exportId;
+    const conversionId = calls[0]?.[1].conversionId;
     expect(calls).toEqual([
-      ['convert_markdown_automatically', { sourceToken: 's', firstPages: 50, exportId }],
-      ['pause_markdown_conversion', { exportId }],
-      ['cancel_markdown_export', { exportId }],
+      ['convert_markdown_automatically', { sourceToken: 's', firstPages: 50, conversionId }],
+      ['pause_markdown_conversion', { conversionId }],
+      ['cancel_markdown_conversion', { conversionId }],
     ]);
   });
 

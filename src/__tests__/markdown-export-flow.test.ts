@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMarkdownExportFlow } from '../app/markdown-export-flow';
 import { MarkdownConversionError, type MarkdownExportOutcome } from '../reader/markdown-rendition';
 import { createRenditionCoordinator } from '../reader/rendition-coordinator';
+import { dispatching } from './markdown-dispatch';
 
 interface ExportCall {
   options: {
@@ -34,9 +35,10 @@ function setup({
   const flow = createMarkdownExportFlow({
     coordinator,
     activeDocument: () => ({ filePath: '/docs/report.pdf', title: 'report.pdf', pageCount: 12 }),
-    query: () => ({
-      rememberedRecognizeAll: async () => remembered,
-      exportMarkdown: (options: ExportCall['options']) =>
+    query: () => ({ rememberedRecognizeAll: async () => remembered }),
+    dispatch: dispatching(
+      'exportMarkdown',
+      (options: ExportCall['options']) =>
         new Promise<MarkdownExportOutcome | null>((resolve, reject) => {
           if (honourAbort) {
             options.signal?.addEventListener('abort', () =>
@@ -45,7 +47,7 @@ function setup({
           }
           exportCalls.push({ options, resolve, reject });
         }),
-    }),
+    ),
     requestRange: requestRange as never,
     requestPassword: async () => null,
     notify: (message, kind) => notices.push([message, kind]),
@@ -168,7 +170,8 @@ describe('Export as Markdown flow', () => {
     const flow = createMarkdownExportFlow({
       coordinator,
       activeDocument: () => ({ filePath: '/a.pdf', title: 'a.pdf', pageCount: 3 }),
-      query: () => ({ exportMarkdown: vi.fn() }),
+      query: () => ({}),
+      dispatch: vi.fn(),
       requestPassword: async () => null,
       requestRange: (request) =>
         new Promise((resolve) => {
@@ -191,12 +194,18 @@ describe('Export as Markdown flow', () => {
     const flow = createMarkdownExportFlow({
       coordinator,
       activeDocument: () => ({ filePath: '/a.pdf', title: 'a.pdf', pageCount: 3 }),
-      query: () => ({
-        exportMarkdown: async (options) => {
+      query: () => ({}),
+      dispatch: dispatching(
+        'exportMarkdown',
+        async (
+          options: ExportCall['options'] & {
+            requestPassword?: (reason: 'incorrect') => Promise<string | null>;
+          },
+        ) => {
           await options.requestPassword?.('incorrect');
           return null;
         },
-      }),
+      ),
       requestPassword: (request) =>
         new Promise((resolve) => {
           prompts.push(request);

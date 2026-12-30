@@ -1,10 +1,11 @@
 //! Markdown Rendition: Monight's Markdown version of a Document, derived page by page.
 //!
 //! One module owns conversion (in the separate `monight-md-helper` process, with memory and
-//! time limits), the exported `.md` file, and the refusals a reader must be told about.
-//! Callers pass the saved PDF's bytes and ask for a rendition or an export. Page routing,
-//! the helper protocol and the platform limits stay in here. Stored renditions, OCR and
-//! page ranges join this module in later tickets and use the same entry points.
+//! time limits), OCR routing, the page store, automatic conversion's rules, the exported `.md`
+//! file, and the refusals a reader must be told about. Callers pass the saved PDF's bytes and
+//! ask for a rendition, an export, what is missing, or for pages to be stored. The helper
+//! protocol and the platform limits stay in here; the store's file format is in
+//! `markdown_store`.
 
 use crate::markdown_protocol::{
     wipe, Event, Limits, Mode, OcrIdentity, PageFingerprint, PageStatus, Refusal, Request,
@@ -211,9 +212,6 @@ pub struct Rendition {
     /// renamed or annotated. `None` without a store, for a password-protected Document, or
     /// when its first page could not be fingerprinted.
     pub document: Option<String>,
-    /// The converter stopped so often that pages were failed without being tried.
-    #[serde(skip)]
-    pub gave_up: bool,
     /// Only a fingerprint request carries these.
     #[serde(skip)]
     pub fingerprints: Option<Vec<PageFingerprint>>,
@@ -335,6 +333,16 @@ fn digest(parts: &[&[u8]]) -> String {
         hash.update(part);
     }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The content digests of the pages that have one, in page order.
+fn contents_of(prints: &HashMap<u32, PageFingerprint>) -> Vec<&str> {
+    let mut contents: Vec<(u32, &str)> = prints
+        .values()
+        .filter_map(|p| Some((p.page, p.content.as_deref()?)))
+        .collect();
+    contents.sort_unstable();
+    contents.into_iter().map(|(_, c)| c).collect()
 }
 
 /// What a failure was found with, as one name: the converter, the recognition, and whether
@@ -516,10 +524,7 @@ impl Converter {
             return Ok(false);
         };
         match self.plan(store, pdf, Some(&[]), control) {
-            Ok(plan) => Ok(plan
-                .found
-                .document
-                .is_some_and(|document| store.recognize_all(&document))),
+            Ok(plan) => Ok(plan.choice == Some(true)),
             Err(ConvertError::PasswordRequired) => Ok(false),
             Err(error) => Err(error),
         }
@@ -584,16 +589,11 @@ impl Converter {
         let found = &plan.found;
         if let Some(document) = &found.document {
             // Kept before the work, so that cancelling it keeps what the reader confirmed.
-            if let Some(choice) = self.choice {
+            // One carried over from an earlier version becomes this Document's own.
+            if let Some(choice) = plan.choice {
                 let _ = store.set_recognize_all(document, choice);
             }
-            let mut contents: Vec<(u32, &str)> = prints
-                .values()
-                .filter_map(|p| Some((p.page, p.content.as_deref()?)))
-                .collect();
-            contents.sort_unstable();
-            let contents: Vec<&str> = contents.into_iter().map(|(_, c)| c).collect();
-            store.remember_document(document, found.page_count, &contents);
+            store.remember_document(document, found.page_count, &contents_of(prints));
         }
         let stored_pages = plan.have.len() as u32;
         if stored_pages > 0 {
@@ -603,7 +603,7 @@ impl Converter {
         }
         let mut converted = HashMap::new();
         let mut ocr = found.ocr.clone();
-        let converter = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
+        let tried_with = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
         if plan.recognize_all && self.mode == Mode::TextLayer {
             // Only Recognized Text will do, and this converter makes none. Reading the Text
             // Layer instead would replace a page's recognized result.
@@ -618,7 +618,7 @@ impl Converter {
                     if let Some(content) = &print.content {
                         if page.status == PageStatus::Failed {
                             if let Some(document) = &found.document {
-                                store.note_failed_page(document, &converter, content);
+                                store.note_failed_page(document, &tried_with, content);
                             }
                         }
                         let _ = store.save(
@@ -632,6 +632,12 @@ impl Converter {
                     }
                 }
             };
+            // Noted as soon as it happens, so that it is kept however the run then ends.
+            let mut give_up = || {
+                if let Some(document) = &found.document {
+                    store.note_gave_up(document, &tried_with, &content_of(prints));
+                }
+            };
             let run = self.run_with(
                 pdf,
                 self.mode_for(plan.recognize_all),
@@ -643,17 +649,12 @@ impl Converter {
                     fingerprint: false,
                     base: stored_pages,
                     on_page: &mut keep,
+                    on_stop: &mut give_up,
                     interrupt,
                 },
             );
-            if let Some(document) = &found.document {
-                let failed = match &run {
-                    Ok(run) => run.gave_up,
-                    Err(error) => gives_up(error),
-                };
-                if failed {
-                    store.note_gave_up(document, &converter, &content_of(prints));
-                }
+            if run.as_ref().is_err_and(gives_up) {
+                give_up();
             }
             let run = run?;
             ocr = run.ocr.clone();
@@ -684,7 +685,6 @@ impl Converter {
             stored_pages,
             converted_pages,
             document: found.document.clone(),
-            gave_up: false,
             fingerprints: None,
         })
     }
@@ -772,21 +772,8 @@ impl Converter {
         let Some(store) = &self.store else {
             return Ok(nothing(0));
         };
-        // A PDF that cannot be opened has no Document identity, so the file stands for it.
-        let file = digest(&[b"file", pdf]);
-        if store.skips(&file, CONVERTER, &file).everything {
+        let Some(plan) = self.unasked_plan(store, pdf, control)? else {
             return Ok(nothing(0));
-        }
-        let plan = match self.plan(store, pdf, None, control) {
-            Ok(plan) => plan,
-            Err(error) => {
-                // Unopened, its protection is unknown: an encrypted file is never noted.
-                let encrypted = pdf.windows(8).any(|w| w == b"/Encrypt");
-                if gives_up(&error) && !encrypted {
-                    store.note_gave_up(&file, CONVERTER, &file);
-                }
-                return Err(error);
-            }
         };
         let found = &plan.found;
         if found.password_protected {
@@ -796,8 +783,8 @@ impl Converter {
         let (Some(document), Some(prints)) = (&found.document, &plan.prints) else {
             return Ok(nothing(found.page_count));
         };
-        let converter = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
-        let skips = store.skips(document, &converter, &content_of(prints));
+        let tried_with = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
+        let skips = store.skips(document, &tried_with, &content_of(prints));
         let pages: Vec<u32> = plan
             .missing
             .iter()
@@ -813,6 +800,65 @@ impl Converter {
             return Ok(nothing(found.page_count));
         }
         self.store_until(pdf, Some(&pages), Limits::TEXT_LAYER, control, interrupt)
+    }
+
+    /// [`plan`](Self::plan) of the whole Document for work nobody asked for. `None` for a file
+    /// that stopped the converter on opening before, which is not opened again; a file that
+    /// does so now is noted. Nothing is noted of an encrypted one.
+    fn unasked_plan(
+        &self,
+        store: &Store,
+        pdf: &[u8],
+        control: &Control<'_>,
+    ) -> Result<Option<Plan>, ConvertError> {
+        // A PDF that cannot be opened has no Document identity, so the file stands for it.
+        let file = digest(&[b"file", pdf]);
+        if store.skips(&file, CONVERTER, &file).everything {
+            return Ok(None);
+        }
+        match self.plan(store, pdf, None, control) {
+            Ok(plan) => Ok(Some(plan)),
+            Err(error) => {
+                // Unopened, its protection is unknown: an encrypted file is never noted.
+                let encrypted = pdf.windows(8).any(|w| w == b"/Encrypt");
+                if gives_up(&error) && !encrypted {
+                    store.note_gave_up(&file, CONVERTER, &file);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// [`missing_pages`](Self::missing_pages) of the whole Document, asked by Monight itself:
+    /// at low priority, and `None` without an answer for a Document that automatic conversion
+    /// has given up on.
+    pub fn check_missing_pages(
+        &self,
+        pdf: &[u8],
+        control: &Control<'_>,
+    ) -> Result<Option<Missing>, ConvertError> {
+        let mut unasked = self.clone();
+        unasked.background = true;
+        let Some(store) = &self.store else {
+            return unasked.missing_pages(pdf, None, control).map(Some);
+        };
+        let Some(plan) = unasked.unasked_plan(store, pdf, control)? else {
+            return Ok(None);
+        };
+        if let (Some(document), Some(prints)) = (&plan.found.document, &plan.prints) {
+            let tried_with = identity(
+                &plan.found.converter,
+                plan.found.ocr.as_ref(),
+                plan.recognize_all,
+            );
+            if store
+                .skips(document, &tried_with, &content_of(prints))
+                .everything
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(plan.into_missing()))
     }
 
     /// Which of the requested pages (`None`: all) have no usable stored result, without
@@ -834,12 +880,7 @@ impl Converter {
             });
         };
         let plan = self.plan(store, pdf, pages, control)?;
-        Ok(Missing {
-            page_count: plan.found.page_count,
-            pages: plan.missing,
-            document: plan.found.document.clone(),
-            password_protected: plan.found.password_protected,
-        })
+        Ok(plan.into_missing())
     }
 
     /// Opens the PDF, fingerprints its pages and looks each requested page up in the store.
@@ -865,13 +906,11 @@ impl Converter {
         let mut missing = Vec::new();
         // The one place the Document's remembered choice is applied: everything that reads or
         // fills its rendition plans here first.
-        let recognize_all = self.mode == Mode::RecognizeAll
-            || self.choice.unwrap_or_else(|| {
-                found
-                    .document
-                    .as_deref()
-                    .is_some_and(|document| store.recognize_all(document))
-            });
+        let choice = self.choice.or_else(|| {
+            let document = found.document.as_deref()?;
+            store.choice(document, &contents_of(prints.as_ref()?))
+        });
+        let recognize_all = self.mode == Mode::RecognizeAll || choice == Some(true);
         let fresh = Fresh {
             converter: &found.converter,
             ocr: found.ocr.as_ref(),
@@ -900,6 +939,7 @@ impl Converter {
             prints,
             have,
             missing,
+            choice,
             recognize_all,
         })
     }
@@ -918,6 +958,7 @@ impl Converter {
                     fingerprint: true,
                     base: 0,
                     on_page: &mut |_| {},
+                    on_stop: &mut || {},
                     interrupt: &|| false,
                 },
             )
@@ -1017,6 +1058,7 @@ impl Converter {
                 fingerprint: false,
                 base: 0,
                 on_page: &mut |_| {},
+                on_stop: &mut || {},
                 interrupt: &|| false,
             },
         )
@@ -1038,6 +1080,7 @@ impl Converter {
             fingerprint,
             base,
             on_page,
+            on_stop,
             interrupt,
         } = run;
         // The limits `run_once` will use: a converter that recognizes pages has its own profile.
@@ -1061,6 +1104,7 @@ impl Converter {
                     fingerprint,
                     base: base + earlier.len() as u32,
                     on_page: &mut *on_page,
+                    on_stop: &mut *on_stop,
                     interrupt,
                 },
             )?;
@@ -1083,6 +1127,7 @@ impl Converter {
                 earlier.append(&mut collected.pages);
                 return Ok(collected.into_rendition(earlier));
             }
+            on_stop();
             let failure = verdict.unwrap_or(ConvertError::Crashed);
             let (Some(page_count), Some(culprit), mut collected) =
                 (collected.page_count, collected.current, collected)
@@ -1113,10 +1158,7 @@ impl Converter {
                     rest.iter()
                         .map(|&page| unconverted(page, PageStatus::Failed)),
                 );
-                // The pages left were not tried, so this counts as the run having crashed.
-                let mut rendition = collected.into_rendition(earlier);
-                rendition.gave_up = true;
-                return Ok(rendition);
+                return Ok(collected.into_rendition(earlier));
             }
             if rest.is_empty() {
                 return Ok(collected.into_rendition(earlier));
@@ -1350,6 +1392,8 @@ struct Run<'a> {
     base: u32,
     /// Called with each page as it arrives, before anything else is done with it.
     on_page: &'a mut dyn FnMut(&RenditionPage),
+    /// Called each time the helper crashes or exceeds a limit on a page, the moment it does.
+    on_stop: &'a mut dyn FnMut(),
     /// Asked as a page is about to be recognized; true stops the helper before it.
     interrupt: &'a dyn Fn() -> bool,
 }
@@ -1363,8 +1407,21 @@ struct Plan {
     /// Stored pages that can be used as they are, by page number.
     have: HashMap<u32, RenditionPage>,
     missing: Vec<u32>,
+    /// What the reader chose about recognizing every page, now or before.
+    choice: Option<bool>,
     /// Every page of the Document is to be recognized.
     recognize_all: bool,
+}
+
+impl Plan {
+    fn into_missing(self) -> Missing {
+        Missing {
+            page_count: self.found.page_count,
+            pages: self.missing,
+            document: self.found.document,
+            password_protected: self.found.password_protected,
+        }
+    }
 }
 
 /// A page with nothing to show for it.
@@ -1468,7 +1525,6 @@ impl Collected {
                 .count() as u32,
             pages,
             document: self.fingerprints.as_ref().and_then(|(d, _)| d.clone()),
-            gave_up: false,
             fingerprints: self.fingerprints.map(|(_, pages)| pages),
         }
     }

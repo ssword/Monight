@@ -8,6 +8,7 @@ import type {
   MarkdownConversionError,
   MarkdownConversionOutcome,
 } from '../reader/markdown-rendition';
+import type { DispatchReaderActionOutcome } from '../reader/reader-actions';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
 import type { ConversionRecord } from './markdown-conversion-status';
 import { busyNotice, pagesLabel, problemsSummary } from './markdown-notices';
@@ -20,9 +21,8 @@ export interface MarkdownConvertFlowOptions {
     readonly title: string;
     readonly pageCount: number;
   } | null;
-  readonly query: (
-    filePath: string,
-  ) => Pick<DocumentQuery, 'savedVersion' | 'convertMarkdown'> | null | undefined;
+  readonly query: (filePath: string) => Pick<DocumentQuery, 'savedVersion'> | null | undefined;
+  readonly dispatch: DispatchReaderActionOutcome;
   readonly notify: (message: string, kind: 'info' | 'error') => void;
   readonly showPagesToCheck: (list: PagesToCheck) => void;
   /** Tells the command's state what the run found. */
@@ -57,6 +57,7 @@ export function createMarkdownConvertFlow({
   coordinator,
   activeDocument,
   query,
+  dispatch,
   notify,
   showPagesToCheck,
   record,
@@ -77,7 +78,18 @@ export function createMarkdownConvertFlow({
           version = documentQuery.savedVersion();
           // Every page counts, with the stored ones done at once, as in an export.
           begin(target.pageCount);
-          return documentQuery.convertMarkdown({ signal, onProgress: report });
+          let converted: MarkdownConversionOutcome | null = null;
+          const outcome = await dispatch({
+            type: 'convertMarkdown',
+            filePath: target.filePath,
+            signal,
+            onProgress: report,
+            onConverted: (stored) => {
+              converted = stored;
+            },
+          });
+          if (outcome.status === 'failure') throw outcome.error;
+          return converted;
         },
       });
       if (!started.accepted) {

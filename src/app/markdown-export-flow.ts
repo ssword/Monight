@@ -5,6 +5,7 @@
  */
 import type { DocumentQuery } from '../reader/document-queries';
 import type { MarkdownConversionError, MarkdownExportOutcome } from '../reader/markdown-rendition';
+import type { DispatchReaderActionOutcome } from '../reader/reader-actions';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
 import type { MarkdownExportChoice } from './dialogs';
 import type { ConversionRecord } from './markdown-conversion-status';
@@ -37,11 +38,8 @@ export interface MarkdownExportFlowOptions {
   } | null;
   readonly query: (
     filePath: string,
-  ) =>
-    | (Pick<DocumentQuery, 'exportMarkdown'> &
-        Partial<Pick<DocumentQuery, 'savedVersion' | 'rememberedRecognizeAll'>>)
-    | null
-    | undefined;
+  ) => Partial<Pick<DocumentQuery, 'savedVersion' | 'rememberedRecognizeAll'>> | null | undefined;
+  readonly dispatch: DispatchReaderActionOutcome;
   readonly requestRange: (request: RangeRequest) => Promise<RangeChoice>;
   /** Asks for the Document's password; null when the reader cancels. */
   readonly requestPassword: (request: PasswordRequest) => Promise<string | null>;
@@ -59,6 +57,7 @@ export function createMarkdownExportFlow({
   coordinator,
   activeDocument,
   query,
+  dispatch,
   requestRange,
   requestPassword,
   notify,
@@ -87,7 +86,13 @@ export function createMarkdownExportFlow({
           if (!choice || signal.aborted || !documentQuery) return null;
           version = documentQuery.savedVersion?.() ?? null;
           let counting = false;
-          return documentQuery.exportMarkdown({
+          let exported: MarkdownExportOutcome | null = null;
+          const outcome = await dispatch({
+            type: 'exportMarkdown',
+            filePath: target.filePath,
+            onExported: (written) => {
+              exported = written;
+            },
             fileName: `${baseName}.md`,
             ...(choice.pages ? { pages: choice.pages } : {}),
             ...(choice.recognizeAll === undefined ? {} : { recognizeAll: choice.recognizeAll }),
@@ -103,6 +108,8 @@ export function createMarkdownExportFlow({
               report(done);
             },
           });
+          if (outcome.status === 'failure') throw outcome.error;
+          return exported;
         },
       });
       if (!started.accepted) {

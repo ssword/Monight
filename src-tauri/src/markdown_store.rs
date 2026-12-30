@@ -74,6 +74,9 @@ struct Record {
     /// The reader asked for every page to be recognized with OCR, until they say otherwise.
     #[serde(default)]
     recognize_all: bool,
+    /// The reader turned that off again. Neither set: they never chose.
+    #[serde(default)]
+    declined: bool,
     #[serde(default)]
     page_count: u32,
     /// The content digests of the Document's pages, so Settings can tell which stored pages
@@ -84,6 +87,16 @@ struct Record {
     #[serde(default)]
     automatic: Option<Automatic>,
 }
+
+impl Record {
+    fn choice(&self) -> Option<bool> {
+        (self.recognize_all || self.declined).then_some(self.recognize_all)
+    }
+}
+
+/// Pages a Document must share with another for that one's choice to apply to it: fewer could
+/// be a blank or letterhead page that unrelated Documents have in common.
+const SHARED_PAGES: usize = 2;
 
 /// Work that failed, so that it is not repeated unasked. It holds only digests.
 #[derive(Serialize, Deserialize, Default)]
@@ -272,17 +285,15 @@ impl Store {
                 touch(&path)
             }
             other => {
-                let (recognize_all, automatic) =
-                    other.map_or((false, None), |r| (r.recognize_all, r.automatic));
+                let record = other.unwrap_or_default();
                 let record = Record {
-                    recognize_all,
-                    automatic,
                     page_count,
                     pages: pages
                         .iter()
                         .filter(|p| is_digest(p))
                         .map(|p| (*p).to_owned())
                         .collect(),
+                    ..record
                 };
                 if let Ok(bytes) = encode(&record) {
                     let _ = crate::recovery_drafts::write_atomic(&self.root, &path, &bytes);
@@ -299,6 +310,46 @@ impl Store {
                 .is_some_and(|record| record.recognize_all)
     }
 
+    /// The choice that applies to a Document with these page content digests: its own, else
+    /// the one of the version of it that shares the most pages (at least half of this one's,
+    /// and at least [`SHARED_PAGES`]), the newest of those that share as many. `None` when
+    /// the reader never chose.
+    pub fn choice(&self, document: &str, pages: &[&str]) -> Option<bool> {
+        if !is_digest(document) {
+            return None;
+        }
+        let own = self.read_record(&self.document_path(document));
+        if let Some(choice) = own.and_then(|record| record.choice()) {
+            return Some(choice);
+        }
+        let pages: std::collections::HashSet<&str> = pages.iter().copied().collect();
+        std::fs::read_dir(&self.root)
+            .ok()?
+            .flatten()
+            .filter(|entry| {
+                matches!(
+                    owned_name(&entry.file_name().to_string_lossy()),
+                    Some(Owned::Record)
+                )
+            })
+            .filter_map(|entry| {
+                let record = self.read_record_quietly(&entry.path())?;
+                let choice = record.choice()?;
+                let shared = record
+                    .pages
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<std::collections::HashSet<_>>()
+                    .intersection(&pages)
+                    .count();
+                let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
+                (shared >= SHARED_PAGES && shared * 2 >= pages.len())
+                    .then_some(((shared, modified), choice))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, choice)| choice)
+    }
+
     /// Remembers the reader's choice for the Document until they change it.
     pub fn set_recognize_all(&self, document: &str, recognize_all: bool) -> Result<(), String> {
         if !is_digest(document) {
@@ -308,12 +359,13 @@ impl Store {
         let known = self.read_record(&path);
         let mut record = known.unwrap_or_default();
         record.recognize_all = recognize_all;
+        record.declined = !recognize_all;
         crate::recovery_drafts::write_atomic(&self.root, &path, &encode(&record)?)
     }
 
-    /// What was noted as failed for this Document with this converter. Asking counts as using
+    /// What was noted as failed for this Document with this converter and recognition. Asking counts as using
     /// the record, so it lasts while the Document is read.
-    pub fn skips(&self, document: &str, converter: &str, content: &str) -> Skips {
+    pub fn skips(&self, document: &str, tried_with: &str, content: &str) -> Skips {
         if !is_digest(document) {
             return Skips::default();
         }
@@ -321,7 +373,7 @@ impl Store {
         let Some(automatic) = self
             .read_record(&path)
             .and_then(|r| r.automatic)
-            .filter(|a| a.converter == converter)
+            .filter(|a| a.converter == tried_with)
         else {
             return Skips::default();
         };
@@ -333,8 +385,8 @@ impl Store {
     }
 
     /// Notes a page that failed, by its content digest.
-    pub fn note_failed_page(&self, document: &str, converter: &str, page: &str) {
-        self.note(document, converter, |automatic| {
+    pub fn note_failed_page(&self, document: &str, tried_with: &str, page: &str) {
+        self.note(document, tried_with, |automatic| {
             if !automatic.failed.iter().any(|p| p == page) {
                 automatic.failed.push(page.to_owned());
             }
@@ -342,14 +394,14 @@ impl Store {
     }
 
     /// Notes that converting this content failed as a whole.
-    pub fn note_gave_up(&self, document: &str, converter: &str, content: &str) {
-        self.note(document, converter, |automatic| {
+    pub fn note_gave_up(&self, document: &str, tried_with: &str, content: &str) {
+        self.note(document, tried_with, |automatic| {
             automatic.gave_up = Some(content.to_owned());
         });
     }
 
     /// Failing to write is not an error: the work is then tried again.
-    fn note(&self, document: &str, converter: &str, change: impl FnOnce(&mut Automatic)) {
+    fn note(&self, document: &str, tried_with: &str, change: impl FnOnce(&mut Automatic)) {
         if !is_digest(document) {
             return;
         }
@@ -358,9 +410,9 @@ impl Store {
         let mut automatic = record
             .automatic
             .take()
-            .filter(|a| a.converter == converter)
+            .filter(|a| a.converter == tried_with)
             .unwrap_or_else(|| Automatic {
-                converter: converter.to_owned(),
+                converter: tried_with.to_owned(),
                 ..Automatic::default()
             });
         change(&mut automatic);

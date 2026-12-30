@@ -184,6 +184,28 @@ const structureBody = `
 const shapesBody = `<div style="position:absolute;left:120px;top:140px;width:420px;height:420px;border-radius:210px;background:#4a6a8a"></div>
   <div style="position:absolute;left:320px;top:700px;width:450px;height:260px;background:#a67c52"></div>`;
 
+/** Blurred loops that look a little like writing: the engine reads many characters, none surely. */
+function scribbleBody() {
+  let seed = 5;
+  const next = (span) => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed / 2147483647) * span;
+  };
+  const [columns, rows, size] = [11, 6, 60];
+  const paths = [];
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      const x = 10 + column * (840 / columns);
+      const y = 30 + row * (1040 / rows);
+      const point = () => `${x + next(size)} ${y + next(size * 1.3)}`;
+      for (let stroke = 0; stroke < 8; stroke += 1) {
+        paths.push(`<path d="M${point()} Q${point()} ${point()}"/>`);
+      }
+    }
+  }
+  return `<svg width="860" height="1100" style="filter:blur(7px)" stroke="#111" stroke-width="6" fill="none">${paths.join('')}</svg>`;
+}
+
 const smudgedBody = `<style>#content { filter: blur(2.8px) contrast(0.45); } #content p { font-size: 17px; line-height: 24px; color: #777; }</style>
   <p>Harbour Account Statement, smudged copy.</p>
   <p>Rope delivery 1,250.00 Lamp oil 84.15 Pier repairs 19,275.36</p>
@@ -296,6 +318,9 @@ try {
       { jpeg: await raster(browser, statementBody) },
       { blank: true },
     ]),
+  );
+  await write('scanned-unreadable.pdf', async () =>
+    scannedDocument([{ jpeg: await raster(browser, scribbleBody()) }]),
   );
   await write('scanned-small-print.pdf', async () =>
     scannedDocument([

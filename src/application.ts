@@ -429,6 +429,7 @@ const exportAsMarkdown = createMarkdownExportFlow({
   coordinator: renditions,
   activeDocument: activeConvertible,
   query: (filePath) => readerActions?.query(filePath),
+  dispatch: (action) => dispatchReaderActionOutcome(action),
   requestRange: (request) => requestMarkdownExportRange(request),
   requestPassword: ({ fileName, reason, signal }) => requestPdfPassword(fileName, reason, signal),
   notify: showToast,
@@ -441,6 +442,7 @@ const convertToMarkdown = createMarkdownConvertFlow({
   coordinator: renditions,
   activeDocument: activeConvertible,
   query: (filePath) => readerActions?.query(filePath),
+  dispatch: (action) => dispatchReaderActionOutcome(action),
   notify: showToast,
   showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
   record: (filePath, result) => conversionStatus.record(filePath, result),
@@ -462,19 +464,7 @@ const conversionStatus = createMarkdownConversionStatus({
 
 /** Tells the Rendition coordinator which Document is being read; it decides what to do. */
 const offerAutomaticConversion = (): void => {
-  const filePath = readerActions?.snapshot().activeDocumentPath;
-  const query = filePath ? readerActions?.query(filePath) : null;
-  const version = query?.savedVersion();
-  renditions.automatic.setActiveDocument(
-    filePath && query && version
-      ? {
-          documentPath: filePath,
-          version,
-          convert: (request) => query.convertMarkdownAutomatically(request),
-          onBattery: () => query.onBattery(),
-        }
-      : null,
-  );
+  renditions.automatic.setActiveDocument(readerActions?.automaticConversionSource() ?? null);
 };
 // Its pages may be stored now.
 renditions.automatic.onRunEnded((filePath) => conversionStatus.invalidate(filePath));

@@ -73,16 +73,20 @@ export interface MarkdownSourceCheck {
   readonly passwordProtected: boolean;
 }
 
-export type MarkdownConversionErrorCode =
-  | 'copyProhibited'
-  | 'passwordRequired'
-  | 'incorrectPassword'
-  | 'unreadable'
-  | 'crashed'
-  | 'timedOut'
-  | 'unavailable'
-  | 'writeFailed'
-  | 'cancelled';
+/** The codes the native commands answer a failure with. */
+export const MARKDOWN_CONVERSION_ERROR_CODES = [
+  'copyProhibited',
+  'passwordRequired',
+  'incorrectPassword',
+  'unreadable',
+  'crashed',
+  'timedOut',
+  'unavailable',
+  'writeFailed',
+  'cancelled',
+] as const;
+
+export type MarkdownConversionErrorCode = (typeof MARKDOWN_CONVERSION_ERROR_CODES)[number];
 
 /** A conversion that failed, with a code to branch on and a message fit for the reader. */
 export class MarkdownConversionError extends Error {

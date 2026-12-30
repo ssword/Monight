@@ -5,6 +5,7 @@ import {
   type MarkdownConversionOutcome,
 } from '../reader/markdown-rendition';
 import { createRenditionCoordinator } from '../reader/rendition-coordinator';
+import { dispatching } from './markdown-dispatch';
 
 interface Call {
   options: { signal?: AbortSignal; onProgress?: (done: number) => void };
@@ -22,16 +23,17 @@ function setup() {
   const flow = createMarkdownConvertFlow({
     coordinator,
     activeDocument: () => ({ filePath: '/docs/report.pdf', title: 'report.pdf', pageCount: 12 }),
-    query: () => ({
-      savedVersion: () => '1:0',
-      convertMarkdown: (options = {}) =>
+    query: () => ({ savedVersion: () => '1:0' }),
+    dispatch: dispatching(
+      'convertMarkdown',
+      (options: Call['options']) =>
         new Promise<MarkdownConversionOutcome | null>((resolve, reject) => {
           options.signal?.addEventListener('abort', () =>
             reject(new MarkdownConversionError('cancelled', 'cancelled')),
           );
           calls.push({ options, resolve, reject });
         }),
-    }),
+    ),
     notify: (message, kind) => notices.push([message, kind]),
     showPagesToCheck: (list) => checks.push(list),
     record: (filePath, result) => records.push([filePath, result]),

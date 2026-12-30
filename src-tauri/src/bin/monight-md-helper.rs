@@ -88,7 +88,7 @@ fn run() -> Result<(), i32> {
 
 /// Bumped whenever a change to how recognized pages are rendered, laid out in lines or
 /// escaped would alter a page's text, so stored Recognized Text is converted again.
-const OCR_HANDLING: u32 = 2;
+const OCR_HANDLING: u32 = 3;
 
 fn converter_name() -> String {
     #[cfg(debug_assertions)]
@@ -527,11 +527,10 @@ mod ocr {
 
     #[cfg(debug_assertions)]
     pub static CLOSER_OVERRIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    /// Below this mean confidence a page holds no text, only noise from a blank page or a
-    /// picture (the trial measured 0.13). It is not a failed page and not a doubtful one.
-    const NO_TEXT_BELOW: f32 = 0.3;
-    /// A picture can make the engine read a stray character or two with middling confidence.
-    /// A sure page number alone still counts as text.
+    /// A blank page or a picture can make the engine read a stray character or two with little or
+    /// middling confidence (the trial measured 0.13 on a blank page). Such a page holds no text: it
+    /// is not a failed page and not a doubtful one. A sure page number alone still counts as text,
+    /// and so does anything longer however unsure, which is exported and listed.
     const STRAY_MARK_CHARACTERS: usize = 3;
     const STRAY_MARK_BELOW: f32 = 0.6;
 
@@ -659,7 +658,7 @@ mod ocr {
     /// What the engine read on one rendering of a page.
     struct Reading {
         spans: Vec<Span>,
-        /// Mean confidence, `None` when the page holds no text (see `NO_TEXT_BELOW`).
+        /// Mean confidence, `None` when the page holds no text (see `STRAY_MARK_CHARACTERS`).
         confidence: Option<f32>,
         /// Characters read, each weighted by the confidence of its line. Mean confidence alone
         /// cannot compare two readings of one page: a wrong orientation can read a few
@@ -781,9 +780,9 @@ mod ocr {
             })
             .collect();
         let characters: usize = spans.iter().map(|s| s.text.trim().chars().count()).sum();
-        let confidence = recognized.mean_confidence.filter(|c| {
-            *c >= NO_TEXT_BELOW && (characters > STRAY_MARK_CHARACTERS || *c >= STRAY_MARK_BELOW)
-        });
+        let confidence = recognized
+            .mean_confidence
+            .filter(|c| characters > STRAY_MARK_CHARACTERS || *c >= STRAY_MARK_BELOW);
         let confidence = confidence.filter(|_| characters > 0);
         let weight = recognized
             .spans

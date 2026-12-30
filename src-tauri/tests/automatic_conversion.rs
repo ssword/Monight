@@ -149,32 +149,50 @@ fn only_the_first_50_pages_are_converted_and_a_shorter_document_in_full() {
 }
 
 #[test]
-fn a_page_that_crashed_the_converter_is_left_alone_until_it_or_the_converter_changes() {
+fn a_crash_on_one_page_gives_up_on_the_document_until_it_or_the_converter_changes() {
     require_runtime();
     let home = tempfile::tempdir().unwrap();
     let scan = fixture("ocr/scanned-statement.pdf");
 
-    let crashing = converter(home.path()).with_helper_hook("abortAtPage=2");
-    let first = automatically(&crashing, &scan).unwrap();
-    assert_eq!(first.not_converted, [2]);
+    // Paused while page 2, which then crashes the converter, is being read.
+    let token = CancelToken::default();
+    let stop = token.clone();
+    let paused = Control::new(token).on_progress(move |done| {
+        if done == 1 {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                stop.stop_after_page();
+            });
+        }
+    });
+    let crashing = converter(home.path()).with_helper_hook("sleepAtPage=2;abortAtPage=2");
+    assert_eq!(
+        crashing
+            .store_automatically(&scan, 50, &plugged_in(), &paused)
+            .unwrap_err(),
+        ConvertError::Cancelled
+    );
+    assert_eq!(missing(home.path(), &scan), [2, 3]);
 
-    // Restarted, and with nothing wrong with the helper any more: still not tried.
+    // Restarted, and with nothing wrong with the helper any more: no page is tried.
     let again = automatically(&converter(home.path()), &scan).unwrap();
     assert_eq!((again.converted_pages, again.not_converted), (0, vec![]));
-    assert_eq!(missing(home.path(), &scan), [2]);
+    assert_eq!(missing(home.path(), &scan), [2, 3]);
 
-    // The page changed: tried again.
+    // The content changed: tried again.
     let changed = with_page_changed(&scan, 2);
     assert_eq!(
         automatically(&converter(home.path()), &changed)
             .unwrap()
             .converted_pages,
-        1
+        2
     );
 
-    // Recognition changed: tried again.
+    // Recognition changed: tried again, and the run goes on past the page that crashes.
     let newer = converter(home.path()).with_helper_hook("ocrhandling=99;abortAtPage=2");
-    assert_eq!(automatically(&newer, &scan).unwrap().not_converted, [2]);
+    let done = automatically(&newer, &scan).unwrap();
+    assert_eq!((done.converted_pages, done.not_converted), (2, vec![2]));
 }
 
 #[test]
@@ -232,6 +250,42 @@ fn a_pdf_that_crashes_the_converter_on_opening_is_not_opened_again() {
 }
 
 #[test]
+fn the_unasked_check_opens_a_pdf_that_crashes_on_opening_only_once() {
+    let home = tempfile::tempdir().unwrap();
+    let pdf = text_pdf(2);
+    let crashing = converter(home.path()).with_helper_hook("abort");
+    assert_eq!(
+        crashing.check_missing_pages(&pdf, &control()).unwrap_err(),
+        ConvertError::Crashed
+    );
+
+    // Restarted: neither the check nor automatic conversion opens it again.
+    let restarted = converter(home.path());
+    assert_eq!(restarted.check_missing_pages(&pdf, &control()), Ok(None));
+    assert_eq!(automatically(&restarted, &pdf).unwrap().converted_pages, 0);
+    assert_eq!(missing(home.path(), &pdf), [1, 2], "a reader still can");
+}
+
+#[test]
+fn the_unasked_check_leaves_alone_a_document_that_was_given_up_until_it_changes() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-orientations.pdf");
+    let pages = |pdf: &[u8]| {
+        converter(home.path())
+            .check_missing_pages(pdf, &control())
+            .unwrap()
+            .map(|missing| missing.pages.len())
+    };
+    assert_eq!(pages(&scan), Some(7));
+
+    let crashing = converter(home.path()).with_helper_hook("abortAtPage=all");
+    automatically(&crashing, &scan).unwrap_err();
+    assert_eq!(pages(&scan), None);
+    assert_eq!(pages(&with_page_changed(&scan, 1)), Some(7));
+}
+
+#[test]
 fn protected_pdfs_are_refused_and_nothing_about_them_is_written() {
     let home = tempfile::tempdir().unwrap();
     for (name, refusal) in [
@@ -243,10 +297,20 @@ fn protected_pdfs_are_refused_and_nothing_about_them_is_written() {
             automatically(&converter(home.path()), &pdf).unwrap_err(),
             refusal
         );
+        assert_eq!(
+            converter(home.path())
+                .check_missing_pages(&pdf, &control())
+                .unwrap_err(),
+            refusal
+        );
         // Even when opening it crashes the converter.
         let crashing = converter(home.path()).with_helper_hook("abort");
         assert_eq!(
             automatically(&crashing, &pdf).unwrap_err(),
+            ConvertError::Crashed
+        );
+        assert_eq!(
+            crashing.check_missing_pages(&pdf, &control()).unwrap_err(),
             ConvertError::Crashed
         );
         assert_eq!(stored_files(home.path()), 0, "{name}");

@@ -231,3 +231,116 @@ fn a_choice_with_no_stored_page_counts_as_nothing_and_clearing_forgets_it() {
     store.clear().unwrap();
     assert!(!remembered(home.path(), &report()));
 }
+
+/// The report with something more painted on one page: an edit of that page alone.
+fn edited(pdf: &[u8], page: u32) -> Vec<u8> {
+    let mut document = lopdf_helper::Document::load_mem(pdf).unwrap();
+    let id = document.get_pages()[&page];
+    document
+        .add_page_contents(id, b"q 0 0 0 rg 5 5 3 3 re f Q".to_vec())
+        .unwrap();
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn editing_a_page_keeps_the_choice_until_the_reader_changes_it() {
+    let home = tempfile::tempdir().unwrap();
+    export(home.path(), &report(), None, Some(true));
+    let first = edited(&report(), 1);
+    assert!(remembered(home.path(), &first));
+    assert_eq!(sources(&read(home.path(), &first)), EVERY_PAGE);
+    // Edit after edit, although each shares less with the one the choice was made on.
+    let third = edited(&edited(&first, 2), 3);
+    read(home.path(), &edited(&first, 2));
+    assert!(remembered(home.path(), &third));
+}
+
+#[test]
+fn turning_it_off_outlasts_an_earlier_version_that_had_it_on() {
+    let home = tempfile::tempdir().unwrap();
+    export(home.path(), &report(), None, Some(true));
+    let second = edited(&report(), 1);
+    export(home.path(), &second, None, Some(false));
+    assert!(!remembered(home.path(), &second));
+    assert_eq!(sources(&read(home.path(), &second)), AUTOMATIC);
+    // The next edit shares more with the version it was turned off on.
+    assert!(!remembered(home.path(), &edited(&second, 2)));
+}
+
+/// A 64 digit name, as page and Document digests are.
+fn digest(number: u32) -> String {
+    format!("{number:064x}")
+}
+
+/// What the store carries over to a Document with no choice of its own.
+fn carried(store: &Store, pages: &[u32]) -> Option<bool> {
+    let pages: Vec<String> = pages.iter().map(|&p| digest(p)).collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    store.choice(&digest(999), &pages)
+}
+
+fn chosen(store: &Store, document: u32, pages: &[u32], choice: Option<bool>) {
+    let pages: Vec<String> = pages.iter().map(|&p| digest(p)).collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    if let Some(choice) = choice {
+        store.set_recognize_all(&digest(document), choice).unwrap();
+    }
+    store.remember_document(&digest(document), pages.len() as u32, &pages);
+}
+
+#[test]
+fn a_choice_is_carried_only_by_at_least_half_of_the_pages_and_never_by_one_shared_page() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path().join("store"));
+    // Page 0 is a blank or letterhead page two unrelated Documents both have.
+    chosen(&store, 1, &[0, 1], Some(true));
+    assert_eq!(carried(&store, &[0, 2]), None);
+    assert_eq!(carried(&store, &[0, 0, 2]), None);
+    chosen(&store, 2, &[3, 4, 5, 6], Some(true));
+    assert_eq!(carried(&store, &[3, 4, 10, 11, 12]), None, "two of five");
+    assert_eq!(carried(&store, &[3, 4, 10, 11]), Some(true), "two of four");
+}
+
+#[test]
+fn the_most_shared_record_wins_then_the_newest_and_one_never_chosen_says_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path().join("store"));
+    let later = || std::thread::sleep(std::time::Duration::from_millis(20));
+    chosen(&store, 1, &[1, 2, 3], Some(false));
+    later();
+    chosen(&store, 2, &[1, 2, 9], Some(true));
+    later();
+    chosen(&store, 3, &[1, 2, 3], None);
+    assert_eq!(carried(&store, &[1, 2, 3, 4]), Some(false), "most shared");
+    assert_eq!(carried(&store, &[1, 2, 5]), Some(true), "then newest");
+}
+
+/// Records written before "never chosen" and "off" were told apart still read: off in one
+/// of them was never a choice anyone is known to have made.
+#[test]
+fn a_record_written_before_the_choice_could_be_unset_still_reads() {
+    use sha2::{Digest, Sha256};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("store");
+    std::fs::create_dir_all(&root).unwrap();
+    let write = |document: u32, on: bool| {
+        let body = format!(
+            r#"{{"recognizeAll":{on},"pageCount":2,"pages":["{}","{}"],"automatic":null}}"#,
+            digest(1),
+            digest(2)
+        );
+        let mut file = b"MONPAGE1".to_vec();
+        file.extend_from_slice(&Sha256::digest(body.as_bytes()));
+        file.extend_from_slice(body.as_bytes());
+        std::fs::write(root.join(format!("d-{}", digest(document))), file).unwrap();
+    };
+    let store = Store::open(&root);
+    write(1, false);
+    assert!(!store.recognize_all(&digest(1)));
+    assert_eq!(carried(&store, &[1, 2]), None);
+    write(2, true);
+    assert!(store.recognize_all(&digest(2)));
+    assert_eq!(carried(&store, &[1, 2]), Some(true));
+}
