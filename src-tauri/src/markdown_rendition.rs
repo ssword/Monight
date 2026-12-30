@@ -13,6 +13,7 @@ use crate::markdown_protocol::{
 pub use crate::markdown_protocol::{PageSource, Password, RenditionPage};
 use crate::markdown_store::Fresh;
 pub use crate::markdown_store::Store;
+use crate::power::PowerSource;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -293,6 +294,9 @@ pub struct StoredPages {
     pub converted_pages: u32,
     pub not_converted: Vec<u32>,
     pub low_confidence: Vec<u32>,
+    /// An automatic run on battery left pages that need OCR for when power returns.
+    #[serde(skip)]
+    pub waiting_for_power: bool,
 }
 
 /// What opening and fingerprinting a PDF found, remembered while Monight runs so that the
@@ -372,6 +376,8 @@ pub struct Converter {
     /// Replaces the caller's limits when the converter may recognize pages: OCR needs a
     /// much larger profile than text extraction, whatever the caller asked for.
     limits: Option<Limits>,
+    /// Unasked work: the helper runs at low priority, with time limits to match.
+    background: bool,
 }
 
 impl Converter {
@@ -386,6 +392,7 @@ impl Converter {
             #[cfg(debug_assertions)]
             hook: None,
             limits: None,
+            background: false,
         }
     }
 
@@ -547,6 +554,19 @@ impl Converter {
         limits: Limits,
         control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
+        self.convert_until(pdf, pages, limits, control, &|| false)
+    }
+
+    /// [`convert_controlled`](Self::convert_controlled), stopped as cancelled when `interrupt`
+    /// says so as a page is about to be recognized. Only with a store.
+    fn convert_until(
+        &self,
+        pdf: &[u8],
+        pages: Option<&[u32]>,
+        limits: Limits,
+        control: &Control<'_>,
+        interrupt: &dyn Fn() -> bool,
+    ) -> Result<Rendition, ConvertError> {
         let Some(store) = &self.store else {
             let mode = self.mode_for(self.choice == Some(true));
             return self.run(pdf, mode, pages, limits, None, control);
@@ -623,6 +643,7 @@ impl Converter {
                     fingerprint: false,
                     base: stored_pages,
                     on_page: &mut keep,
+                    interrupt,
                 },
             );
             if let Some(document) = &found.document {
@@ -678,12 +699,24 @@ impl Converter {
         limits: Limits,
         control: &Control<'_>,
     ) -> Result<StoredPages, ConvertError> {
-        let rendition = self.convert_controlled(pdf, pages, limits, control)?;
+        self.store_until(pdf, pages, limits, control, &|| false)
+    }
+
+    fn store_until(
+        &self,
+        pdf: &[u8],
+        pages: Option<&[u32]>,
+        limits: Limits,
+        control: &Control<'_>,
+        interrupt: &dyn Fn() -> bool,
+    ) -> Result<StoredPages, ConvertError> {
+        let rendition = self.convert_until(pdf, pages, limits, control, interrupt)?;
         Ok(StoredPages {
             page_count: rendition.page_count,
             converted_pages: rendition.converted_pages,
             not_converted: rendition.not_converted_pages(),
             low_confidence: rendition.low_confidence_pages(),
+            waiting_for_power: false,
         })
     }
 
@@ -691,17 +724,50 @@ impl Converter {
     /// pages that already failed with this converter are left alone, and so is a Document
     /// whose conversion crashed or exceeded a limit, until its content changes. A PDF that
     /// needs a password or prohibits copying is refused and nothing about it is written.
+    ///
+    /// It runs at low priority. On battery only Text Layer pages are converted; losing power
+    /// during a run lets the page being recognized finish. Either way the result says whether
+    /// pages are waiting for power, which is held against neither them nor the Document.
     pub fn store_automatically(
         &self,
         pdf: &[u8],
         first_pages: u32,
+        power: &dyn PowerSource,
         control: &Control<'_>,
+    ) -> Result<StoredPages, ConvertError> {
+        let mut unasked = self.clone();
+        unasked.background = true;
+        if !power.on_battery() {
+            let lost = std::cell::Cell::new(false);
+            let interrupt = || {
+                lost.set(power.on_battery());
+                lost.get()
+            };
+            match unasked.store_missing(pdf, first_pages, control, &interrupt) {
+                Err(ConvertError::Cancelled) if lost.get() => {}
+                done => return done,
+            }
+        }
+        // Reading Text Layers only: what comes back not converted needs OCR.
+        unasked.mode = Mode::TextLayer;
+        let mut done = unasked.store_missing(pdf, first_pages, control, &|| false)?;
+        done.waiting_for_power = !done.not_converted.is_empty();
+        Ok(done)
+    }
+
+    fn store_missing(
+        &self,
+        pdf: &[u8],
+        first_pages: u32,
+        control: &Control<'_>,
+        interrupt: &dyn Fn() -> bool,
     ) -> Result<StoredPages, ConvertError> {
         let nothing = |page_count| StoredPages {
             page_count,
             converted_pages: 0,
             not_converted: Vec::new(),
             low_confidence: Vec::new(),
+            waiting_for_power: false,
         };
         let Some(store) = &self.store else {
             return Ok(nothing(0));
@@ -746,7 +812,7 @@ impl Converter {
         if pages.is_empty() {
             return Ok(nothing(found.page_count));
         }
-        self.store_pages(pdf, Some(&pages), Limits::TEXT_LAYER, control)
+        self.store_until(pdf, Some(&pages), Limits::TEXT_LAYER, control, interrupt)
     }
 
     /// Which of the requested pages (`None`: all) have no usable stored result, without
@@ -852,6 +918,7 @@ impl Converter {
                     fingerprint: true,
                     base: 0,
                     on_page: &mut |_| {},
+                    interrupt: &|| false,
                 },
             )
         };
@@ -864,7 +931,21 @@ impl Converter {
         #[cfg(not(debug_assertions))]
         let hook = "";
         let slot = self.cache.slot(digest(&[hook.as_bytes(), pdf]));
-        let mut known = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
+        // A reader's question must not wait behind a low priority run, so unasked work does
+        // not hold the file while it opens it.
+        if self.background {
+            let known = lock().clone();
+            if let Some(found) = known {
+                return Ok(found);
+            }
+            let found = open()?;
+            if !found.password_protected {
+                *lock() = Some(found.clone());
+            }
+            return Ok(found);
+        }
+        let mut known = lock();
         if let Some(found) = known.as_ref() {
             return Ok(found.clone());
         }
@@ -936,6 +1017,7 @@ impl Converter {
                 fingerprint: false,
                 base: 0,
                 on_page: &mut |_| {},
+                interrupt: &|| false,
             },
         )
     }
@@ -956,6 +1038,7 @@ impl Converter {
             fingerprint,
             base,
             on_page,
+            interrupt,
         } = run;
         // The limits `run_once` will use: a converter that recognizes pages has its own profile.
         let effective = if mode == Mode::Inspect {
@@ -978,6 +1061,7 @@ impl Converter {
                     fingerprint,
                     base: base + earlier.len() as u32,
                     on_page: &mut *on_page,
+                    interrupt,
                 },
             )?;
             // A crash, a limit, or a page that outran its own time, after the helper named the
@@ -1079,12 +1163,18 @@ impl Converter {
                 self.limits.unwrap_or(limits),
             )
         };
+        let limits = if self.background {
+            limits.in_background()
+        } else {
+            limits
+        };
         let request = Request {
             version: PROTOCOL_VERSION,
             mode,
             pages: pages.map(<[u32]>::to_vec),
             limits,
             pdf_length: pdf.len() as u64,
+            background: self.background,
             fingerprint: run.fingerprint,
             password: control.password.clone(),
             test_hook: test_hook.map(str::to_owned),
@@ -1133,7 +1223,12 @@ impl Converter {
         control: &Control<'_>,
         run: Run<'_>,
     ) -> (Collected, Option<ConvertError>) {
-        let Run { base, on_page, .. } = run;
+        let Run {
+            base,
+            on_page,
+            interrupt,
+            ..
+        } = run;
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return (
                 Collected::default(),
@@ -1197,6 +1292,7 @@ impl Converter {
                             on_page(page);
                         }
                         let is_page = matches!(event, Event::Page(_));
+                        let is_starting = matches!(event, Event::Starting { .. });
                         // The page being recognized is done, or another is about to start.
                         let between_pages = matches!(event, Event::Starting { .. })
                             || matches!(&event, Event::Page(p) if collected.current == Some(p.page));
@@ -1206,7 +1302,9 @@ impl Converter {
                                 progress(base + collected.pages.len() as u32);
                             }
                         }
-                        if between_pages && control.token.stops_after_page() {
+                        if between_pages
+                            && (control.token.stops_after_page() || (is_starting && interrupt()))
+                        {
                             verdict = Some(ConvertError::Cancelled);
                             let _ = child.kill();
                             break;
@@ -1252,6 +1350,8 @@ struct Run<'a> {
     base: u32,
     /// Called with each page as it arrives, before anything else is done with it.
     on_page: &'a mut dyn FnMut(&RenditionPage),
+    /// Asked as a page is about to be recognized; true stops the helper before it.
+    interrupt: &'a dyn Fn() -> bool,
 }
 
 struct Plan {

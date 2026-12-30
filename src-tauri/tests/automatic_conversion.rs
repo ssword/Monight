@@ -2,11 +2,13 @@
 //! helper and a temporary store: what gets stored, and what is left alone.
 
 use lopdf_helper::{dictionary, Document, Object, Stream};
-use monight_lib::markdown_protocol::Limits;
+use monight_lib::markdown_protocol::{Limits, PageSource};
 use monight_lib::markdown_rendition::{
     CancelToken, Control, ConvertError, Converter, FingerprintCache, Store, StoredPages,
 };
+use monight_lib::power::PowerSource;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn helper() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_monight-md-helper").into()
@@ -32,8 +34,37 @@ fn control() -> Control<'static> {
     Control::new(CancelToken::default())
 }
 
+/// A laptop that is plugged in until it has been asked this many times.
+struct Unplugged {
+    after: usize,
+    asked: AtomicUsize,
+}
+
+impl Unplugged {
+    fn after(after: usize) -> Self {
+        Self {
+            after,
+            asked: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl PowerSource for Unplugged {
+    fn on_battery(&self) -> bool {
+        self.asked.fetch_add(1, Ordering::SeqCst) >= self.after
+    }
+}
+
+fn plugged_in() -> Unplugged {
+    Unplugged::after(usize::MAX)
+}
+
+fn on_battery() -> Unplugged {
+    Unplugged::after(0)
+}
+
 fn automatically(converter: &Converter, pdf: &[u8]) -> Result<StoredPages, ConvertError> {
-    converter.store_automatically(pdf, 50, &control())
+    converter.store_automatically(pdf, 50, &plugged_in(), &control())
 }
 
 fn missing(folder: &Path, pdf: &[u8]) -> Vec<u32> {
@@ -240,7 +271,7 @@ fn a_stop_asked_for_during_a_page_keeps_that_page_and_converts_no_more() {
         }
     });
     let slow = converter(home.path()).with_helper_hook("sleepAtPage=2");
-    let stopped = slow.store_automatically(&scan, 50, &asked);
+    let stopped = slow.store_automatically(&scan, 50, &plugged_in(), &asked);
 
     assert_eq!(stopped.unwrap_err(), ConvertError::Cancelled);
     assert_eq!(missing(home.path(), &scan), [3]);
@@ -309,5 +340,145 @@ fn choosing_to_recognize_all_pages_ends_a_remembered_stop() {
     assert_eq!(
         automatically(&crashing(), &scan).unwrap_err(),
         ConvertError::Crashed
+    );
+}
+
+/// The scanned statement (three pages to recognize) with a page of Text Layer after it.
+fn scan_then_text() -> Vec<u8> {
+    let mut document = Document::load_mem(&fixture("ocr/scanned-statement.pdf")).expect("loads");
+    let root = document
+        .catalog()
+        .and_then(|c| c.get(b"Pages"))
+        .and_then(Object::as_reference)
+        .expect("page tree");
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let text = b"BT /F1 14 Tf 72 700 Td (This page has a Text Layer of its own.) Tj ET".to_vec();
+    let content = document.add_object(Stream::new(dictionary! {}, text));
+    let page = document.add_object(dictionary! {
+        "Type" => "Page", "Parent" => root,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        "Contents" => content,
+    });
+    let pages = document.get_dictionary_mut(root).expect("page tree");
+    let count = pages.get(b"Count").and_then(Object::as_i64).expect("count");
+    pages.set("Count", count + 1);
+    pages
+        .get_mut(b"Kids")
+        .and_then(Object::as_array_mut)
+        .expect("kids")
+        .push(page.into());
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).expect("saves");
+    bytes
+}
+
+fn sources(folder: &Path, pdf: &[u8], pages: &[u32]) -> Vec<Option<PageSource>> {
+    converter(folder)
+        .convert(pdf, Some(pages), Limits::TEXT_LAYER)
+        .expect("reads")
+        .pages
+        .iter()
+        .map(|page| page.source)
+        .collect()
+}
+
+#[test]
+fn on_battery_text_pages_convert_and_pages_needing_ocr_wait_for_power() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let pdf = scan_then_text();
+
+    let waiting = converter(home.path())
+        .store_automatically(&pdf, 50, &on_battery(), &control())
+        .unwrap();
+    assert_eq!(waiting.converted_pages, 1);
+    assert!(waiting.waiting_for_power);
+    assert_eq!(missing(home.path(), &pdf), [1, 2, 3]);
+    assert_eq!(
+        sources(home.path(), &pdf, &[4]),
+        [Some(PageSource::TextLayer)]
+    );
+
+    // Waiting is not failing: nothing is held against the pages or the Document.
+    let back = automatically(&converter(home.path()), &pdf).unwrap();
+    assert_eq!((back.converted_pages, back.waiting_for_power), (3, false));
+    assert!(missing(home.path(), &pdf).is_empty());
+}
+
+#[test]
+fn losing_power_during_ocr_keeps_the_page_in_progress_and_then_waits() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let pdf = scan_then_text();
+    // Plugged in as the run starts and as page 1 is reached; on battery from then on.
+    let done = converter(home.path())
+        .store_automatically(&pdf, 50, &Unplugged::after(2), &control())
+        .unwrap();
+    assert!(done.waiting_for_power);
+    assert_eq!(done.converted_pages, 1, "the Text Layer page, after page 1");
+    assert_eq!(missing(home.path(), &pdf), [2, 3]);
+    assert_eq!(
+        sources(home.path(), &pdf, &[1]),
+        [Some(PageSource::RecognizedText)]
+    );
+}
+
+#[test]
+fn a_document_with_only_text_pages_has_nothing_to_wait_for_on_battery() {
+    let home = tempfile::tempdir().unwrap();
+    let done = converter(home.path())
+        .store_automatically(&text_pdf(3), 50, &on_battery(), &control())
+        .unwrap();
+    assert_eq!((done.converted_pages, done.waiting_for_power), (3, false));
+}
+
+#[test]
+fn a_document_to_be_recognized_throughout_waits_as_a_whole() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let pdf = text_pdf(2);
+    converter(home.path())
+        .choosing_recognize_all(Some(true))
+        .store_pages(&pdf, Some(&[]), Limits::TEXT_LAYER, &control())
+        .unwrap();
+    let waiting = converter(home.path())
+        .store_automatically(&pdf, 50, &on_battery(), &control())
+        .unwrap();
+    assert_eq!(
+        (waiting.converted_pages, waiting.waiting_for_power),
+        (0, true)
+    );
+    assert_eq!(missing(home.path(), &pdf), [1, 2]);
+}
+
+#[test]
+fn a_slow_automatic_page_gets_longer_before_it_counts_against_the_document() {
+    require_runtime();
+    let scan = fixture("ocr/scanned-statement.pdf");
+    let tight = Limits {
+        per_page_seconds: 8,
+        ..Limits::OCR
+    };
+    // Page 2 takes over nine seconds: too long for a run at normal priority...
+    let slow = |folder: &Path| {
+        converter(folder)
+            .with_limits(tight)
+            .with_helper_hook("sleepAtPage=2;sleepAtPage=2;sleepAtPage=2")
+    };
+    let home = tempfile::tempdir().unwrap();
+    let asked = slow(home.path())
+        .store_pages(&scan, None, Limits::TEXT_LAYER, &control())
+        .unwrap();
+    assert!(asked.not_converted.contains(&2), "{asked:?}");
+
+    // ...but not for one that may be running on an efficiency core behind everything else.
+    let home = tempfile::tempdir().unwrap();
+    let unasked = automatically(&slow(home.path()), &scan).unwrap();
+    assert_eq!(
+        (unasked.converted_pages, unasked.not_converted),
+        (3, vec![])
     );
 }

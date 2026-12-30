@@ -21,6 +21,7 @@ mod menu;
 pub mod ocr_runtime;
 #[cfg(target_os = "macos")]
 mod pdf_print;
+pub mod power;
 #[cfg(target_os = "macos")]
 mod print_panel;
 // Used by the macOS print view; plain geometry, so its tests run everywhere.
@@ -370,6 +371,7 @@ pub fn run() {
             commands::convert_markdown_pages,
             commands::convert_markdown_automatically,
             commands::pause_markdown_conversion,
+            commands::computer_on_battery,
             commands::fit_main_window_for_pdf,
             commands::set_window_chrome,
             commands::actual_size_zoom,

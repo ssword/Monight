@@ -58,6 +58,10 @@ fn run() -> Result<(), i32> {
     if request.version != PROTOCOL_VERSION {
         return Err(2);
     }
+    // First, while there is one thread: those started later, the engine's included, inherit it.
+    if request.background {
+        sandbox::lower_priority();
+    }
     sandbox::apply(&request.limits);
     #[cfg(debug_assertions)]
     if let Some(hook) = &request.test_hook {
@@ -889,6 +893,63 @@ mod sandbox {
         #[cfg(windows)]
         windows();
         let _ = limits;
+    }
+
+    /// Puts the whole process behind everything else the reader is running, for work nobody
+    /// asked for. Best effort: a system that refuses leaves the run at normal priority.
+    ///
+    /// macOS's background state covers CPU, disk and memory, and keeps the process on the
+    /// efficiency cores.
+    #[cfg(target_os = "macos")]
+    pub fn lower_priority() {
+        // SAFETY: setpriority takes three integers; 0 is this process.
+        unsafe { libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG) };
+    }
+
+    /// The lowest CPU niceness, and on Linux the idle I/O class. Linux has no memory priority
+    /// for a process.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn lower_priority() {
+        // SAFETY: as above.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
+        #[cfg(target_os = "linux")]
+        {
+            const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+            const IOPRIO_CLASS_IDLE: libc::c_int = 3 << 13;
+            // SAFETY: ioprio_set takes three integers and has no libc wrapper.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_ioprio_set,
+                    IOPRIO_WHO_PROCESS,
+                    0,
+                    IOPRIO_CLASS_IDLE,
+                )
+            };
+        }
+    }
+
+    /// Below-normal CPU priority and low memory priority. Not Windows's "background mode",
+    /// which would lower disk priority too but also holds the process to a working set of a
+    /// few tens of megabytes, far under what recognition needs.
+    #[cfg(windows)]
+    pub fn lower_priority() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, ProcessMemoryPriority, SetPriorityClass, SetProcessInformation,
+            BELOW_NORMAL_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW,
+        };
+        let memory = MEMORY_PRIORITY_INFORMATION {
+            MemoryPriority: MEMORY_PRIORITY_LOW,
+        };
+        // SAFETY: the current process's pseudo-handle, and a struct of the size given.
+        unsafe {
+            SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessMemoryPriority,
+                (&memory as *const MEMORY_PRIORITY_INFORMATION).cast(),
+                std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+            );
+        }
     }
 
     /// A page is about to be recognized. With a per-page CPU allowance, the CPU limit moves to what

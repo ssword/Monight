@@ -1442,10 +1442,17 @@ pub async fn convert_markdown_pages(
     .map_err(|e| ConvertError::Unavailable(e.to_string()))?
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomaticMarkdownOutcome {
+    pub waiting_for_power: bool,
+}
+
 /// Converts and stores what is missing of the saved Document's first `first_pages` pages
 /// without the reader asking (ADR 0007), writing no file and returning no text. Pages and
-/// Documents that failed before are left alone. Stopped at once by `cancel_markdown_export`,
-/// or after the page in progress by `pause_markdown_conversion`.
+/// Documents that failed before are left alone. It runs at low priority, and on battery leaves
+/// the pages that need OCR. Stopped at once by `cancel_markdown_export`, or after the page in
+/// progress by `pause_markdown_conversion`.
 #[command]
 pub async fn convert_markdown_automatically(
     window: tauri::WebviewWindow,
@@ -1453,7 +1460,7 @@ pub async fn convert_markdown_automatically(
     source_token: String,
     first_pages: u32,
     export_id: String,
-) -> Result<(), crate::markdown_rendition::ConvertError> {
+) -> Result<AutomaticMarkdownOutcome, crate::markdown_rendition::ConvertError> {
     use crate::markdown_rendition::{Control, ConvertError};
     require_main_reader(&window).map_err(ConvertError::Unavailable)?;
     let source = writer
@@ -1474,12 +1481,23 @@ pub async fn convert_markdown_automatically(
             .store_automatically(
                 &source.bytes,
                 first_pages,
+                &crate::power::SystemPower,
                 &Control::new(running.token.clone()),
             )
-            .map(|_| ())
+            .map(|done| AutomaticMarkdownOutcome {
+                waiting_for_power: done.waiting_for_power,
+            })
     })
     .await
     .map_err(|e| ConvertError::Unavailable(e.to_string()))?
+}
+
+/// Whether the computer is on battery, asked while automatic OCR waits for power.
+#[command]
+pub async fn computer_on_battery(window: tauri::WebviewWindow) -> Result<bool, String> {
+    use crate::power::PowerSource;
+    require_main_reader(&window)?;
+    Ok(crate::power::SystemPower.on_battery())
 }
 
 /// Stops a conversion once the page it is recognizing is done and stored.
