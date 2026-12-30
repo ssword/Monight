@@ -1,0 +1,127 @@
+// @vitest-environment happy-dom
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { requestMarkdownExportRange } from '../app/dialogs';
+
+const markup = (): string => {
+  const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+  const match = /<dialog\s+id="markdown-export-dialog"[\s\S]*?<\/dialog>/.exec(html);
+  if (!match) throw new Error('index.html has no markdown export dialog');
+  return match[0];
+};
+
+describe('Export as Markdown dialog', () => {
+  beforeEach(() => {
+    document.body.innerHTML = markup();
+  });
+
+  const dialog = () => document.getElementById('markdown-export-dialog') as HTMLDialogElement;
+  const field = <T extends HTMLElement>(selector: string) => dialog().querySelector(selector) as T;
+  const range = () => field<HTMLInputElement>('input[name="range"]');
+  const error = () => field<HTMLElement>('#markdown-export-error');
+  const submit = () =>
+    field<HTMLFormElement>('form').dispatchEvent(
+      new SubmitEvent('submit', { bubbles: true, cancelable: true }),
+    );
+  const open = (signal?: AbortSignal) =>
+    requestMarkdownExportRange({ pageCount: 20, fileName: 'report.pdf', ...(signal ? { signal } : {}) });
+
+  it('defaults to all pages, so one confirmation exports everything', async () => {
+    const result = open();
+    expect(dialog().open).toBe(true);
+    expect(field<HTMLInputElement>('input[value="all"]').checked).toBe(true);
+    expect(field('[data-markdown-export-all]').textContent).toBe('All pages (20 pages)');
+    submit();
+    expect(await result).toEqual({ ok: true, pages: null, count: 20 });
+    expect(dialog().open).toBe(false);
+  });
+
+  it('resolves the real page numbers of a range', async () => {
+    const result = open();
+    range().value = '3-5, 9';
+    range().dispatchEvent(new Event('input', { bubbles: true }));
+    submit();
+    expect(await result).toEqual({ ok: true, pages: [3, 4, 5, 9], count: 4 });
+  });
+
+  it('explains an invalid range, keeps the dialog open and puts focus where it is fixed', async () => {
+    const result = open();
+    field<HTMLInputElement>('input[value="range"]').checked = true;
+    range().value = '9-3';
+    submit();
+    expect(dialog().open).toBe(true);
+    expect(error().hidden).toBe(false);
+    expect(error().getAttribute('role')).toBe('alert');
+    expect(error().textContent).toMatch(/9-3/);
+    expect(range().getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(range());
+
+    range().value = '3-9';
+    range().dispatchEvent(new Event('input', { bubbles: true }));
+    expect(error().hidden).toBe(true);
+    expect(range().hasAttribute('aria-invalid')).toBe(false);
+    submit();
+    expect((await result)?.count).toBe(7);
+  });
+
+  it('refuses an empty range and one past the end without exporting', async () => {
+    const result = open();
+    field<HTMLInputElement>('input[value="range"]').checked = true;
+    submit();
+    expect(error().textContent).toMatch(/enter/i);
+    range().value = '15-40';
+    submit();
+    expect(error().textContent).toMatch(/20 pages/);
+    expect(dialog().open).toBe(true);
+    dialog().dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(await result).toBeNull();
+  });
+
+  it('typing in the range field selects the range option', async () => {
+    const result = open();
+    range().value = '2';
+    range().dispatchEvent(new Event('input', { bubbles: true }));
+    expect(field<HTMLInputElement>('input[value="range"]').checked).toBe(true);
+    submit();
+    expect(await result).toEqual({ ok: true, pages: [2], count: 1 });
+  });
+
+  it('Escape and Cancel dismiss it without a choice', async () => {
+    const escaped = open();
+    dialog().dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(await escaped).toBeNull();
+
+    const cancelled = open();
+    field<HTMLButtonElement>('[data-dialog-cancel]').click();
+    expect(await cancelled).toBeNull();
+  });
+
+  it('starts with focus inside the dialog, on the first option', async () => {
+    const result = open();
+    expect(document.activeElement).toBe(field('input[value="all"]'));
+    field<HTMLButtonElement>('[data-dialog-cancel]').click();
+    await result;
+  });
+
+  it('closes when the export is cancelled before the reader answers, such as on quit', async () => {
+    const controller = new AbortController();
+    const result = open(controller.signal);
+    controller.abort();
+    expect(await result).toBeNull();
+    expect(dialog().open).toBe(false);
+  });
+
+  it('is labelled for screen readers', () => {
+    const labelled = dialog().getAttribute('aria-labelledby') ?? '';
+    expect(document.getElementById(labelled)?.textContent).toBe('Export as Markdown');
+    const described = dialog().getAttribute('aria-describedby') ?? '';
+    expect(document.getElementById(described)).not.toBeNull();
+    expect(range().getAttribute('aria-label')).toBe('Page range');
+    for (const id of (range().getAttribute('aria-describedby') ?? '').split(' ')) {
+      expect(document.getElementById(id), id).not.toBeNull();
+    }
+    expect(field('fieldset legend').textContent).toBe('Pages to export');
+  });
+});

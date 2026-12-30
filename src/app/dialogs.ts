@@ -1,3 +1,4 @@
+import { type PageRangeResult, parsePageRange } from '../reader/page-range';
 import type { UnsavedDocumentChoice, UnsavedDocumentRequest } from '../reader/reader-actions';
 import type { RecoveryDraftChoice, RecoveryDraftRequest } from '../reader/recovery-drafts';
 
@@ -149,6 +150,86 @@ export function requestPageNumber({
     },
     focusTarget: input,
     afterFocus: () => input.select(),
+  });
+}
+
+/**
+ * File ▸ Export as Markdown…: all pages or a page range of the Document. Resolves with the
+ * pages to convert (`pages` null: every page), or null when dismissed. A range that does
+ * not fit the Document is explained in the dialog and nothing is exported.
+ */
+export function requestMarkdownExportRange({
+  pageCount,
+  fileName,
+  signal,
+}: {
+  pageCount: number;
+  fileName: string;
+  signal?: AbortSignal;
+}): Promise<Extract<PageRangeResult, { ok: true }> | null> {
+  const dialog = requireDialog('markdown-export-dialog');
+  const form = dialog.querySelector<HTMLFormElement>('form');
+  const summary = dialog.querySelector<HTMLElement>('[data-markdown-export-summary]');
+  const allLabel = dialog.querySelector<HTMLElement>('[data-markdown-export-all]');
+  const all = dialog.querySelector<HTMLInputElement>('input[name="scope"][value="all"]');
+  const ranged = dialog.querySelector<HTMLInputElement>('input[name="scope"][value="range"]');
+  const input = dialog.querySelector<HTMLInputElement>('input[name="range"]');
+  const error = dialog.querySelector<HTMLElement>('#markdown-export-error');
+  const cancelButton = dialog.querySelector<HTMLButtonElement>('[data-dialog-cancel]');
+  if (!form || !all || !ranged || !input || !error || !cancelButton) {
+    throw new Error('Export as Markdown dialog is incomplete');
+  }
+
+  const pages = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`;
+  if (summary) summary.textContent = `${fileName} has ${pages}. Choose which to export as Markdown.`;
+  if (allLabel) allLabel.textContent = `All pages (${pages})`;
+  all.checked = true;
+  input.value = '';
+  const clearError = () => {
+    error.hidden = true;
+    error.textContent = '';
+    input.removeAttribute('aria-invalid');
+  };
+  clearError();
+  const chooseRange = () => {
+    ranged.checked = true;
+  };
+  const handleInput = () => {
+    chooseRange();
+    clearError();
+  };
+  const handleScope = () => {
+    clearError();
+    if (all.checked) return;
+    input.focus();
+  };
+  input.addEventListener('focus', chooseRange);
+  input.addEventListener('input', handleInput);
+  all.addEventListener('change', handleScope);
+  ranged.addEventListener('change', handleScope);
+
+  return requestDialogValue<Extract<PageRangeResult, { ok: true }> | null>({
+    dialog,
+    form,
+    cancelButton,
+    cancelValue: null,
+    submitValue: () => {
+      if (all.checked) return { ok: true, pages: null, count: pageCount };
+      const parsed = parsePageRange(input.value, pageCount);
+      if (parsed.ok) return parsed;
+      error.textContent = parsed.message;
+      error.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return KEEP_DIALOG_OPEN;
+    },
+    focusTarget: all,
+    ...(signal ? { signal } : {}),
+  }).finally(() => {
+    input.removeEventListener('focus', chooseRange);
+    input.removeEventListener('input', handleInput);
+    all.removeEventListener('change', handleScope);
+    ranged.removeEventListener('change', handleScope);
   });
 }
 
