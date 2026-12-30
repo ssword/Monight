@@ -997,3 +997,111 @@ fn a_page_nested_past_the_budget_is_converted_but_never_stored() {
     assert_eq!(first.pages.len(), 3);
     assert_eq!(counts(&convert(&converter, &deep, None)), (2, 1));
 }
+
+// ---- overhead on a long Document (run by hand: cargo test --test markdown_store -- --ignored --nocapture) ----
+
+/// 600 pages of about 60 lines each, sharing a font that carries 1 MB of data, as a book would.
+fn long_document() -> Vec<u8> {
+    let mut document = Document::with_version("1.5");
+    let pages_id = document.new_object_id();
+    let shared = document.add_object(Stream::new(
+        dictionary! {},
+        (0..1_000_000u32).map(|i| (i * 31 % 251) as u8).collect(),
+    ));
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Shared" => shared,
+    });
+    let resources = dictionary! { "Font" => dictionary! { "F1" => font } };
+    let mut kids = Vec::new();
+    for number in 0..600 {
+        let mut content = String::from("BT /F1 11 Tf 72 760 Td 12 TL\n");
+        for line in 0..60 {
+            const WORDS: [&str; 12] = [
+                "harbour",
+                "tide",
+                "dredging",
+                "channel",
+                "vessel",
+                "berth",
+                "cargo",
+                "survey",
+                "quay",
+                "pilot",
+                "lighthouse",
+                "ballast",
+            ];
+            let text: Vec<&str> = (0..9)
+                .map(|w| WORDS[(number * 7 + line * 5 + w * w + w) % 12])
+                .collect();
+            content.push_str(&format!("({} {number}.{line}) Tj T*\n", text.join(" ")));
+        }
+        content.push_str("ET\n");
+        let content = document.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => content,
+            "Resources" => resources.clone(),
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        kids.push(Object::Reference(page));
+    }
+    document.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 600 }),
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    document.trailer.set("Root", catalog);
+    document.compress();
+    save(document)
+}
+
+#[test]
+#[ignore = "measurement"]
+fn overhead_of_fingerprinting_and_storage_on_a_long_document() {
+    use monight_lib::markdown_rendition::{CancelToken, Control};
+    use std::time::Instant;
+    let pdf = long_document();
+    let home = tempfile::tempdir().unwrap();
+    let plain = Converter::new(helper());
+    let stored = storing(home.path());
+    let time = |what: &str, work: &mut dyn FnMut()| {
+        let started = Instant::now();
+        work();
+        eprintln!("{what}: {:?}", started.elapsed());
+    };
+    eprintln!("PDF: {} KB, 600 pages", pdf.len() / 1024);
+    time("convert, no store", &mut || {
+        plain.convert(&pdf, None, Limits::TEXT_LAYER).unwrap();
+    });
+    time(
+        "convert, empty store (fingerprint + convert + 600 saves)",
+        &mut || {
+            let r = stored.convert(&pdf, None, Limits::TEXT_LAYER).unwrap();
+            assert_eq!(r.converted_pages, 600, "{:?}", &r.pages[..2]);
+        },
+    );
+    time("convert, full store (fingerprint + 600 loads)", &mut || {
+        let r = stored.convert(&pdf, None, Limits::TEXT_LAYER).unwrap();
+        assert_eq!(r.stored_pages, 600);
+    });
+    time("missing pages (fingerprint + 600 lookups)", &mut || {
+        let control = Control::new(CancelToken::default());
+        assert!(stored
+            .missing_pages(&pdf, None, &control)
+            .unwrap()
+            .pages
+            .is_empty());
+    });
+    time("inspect only (open, no fingerprints)", &mut || {
+        let control = Control::new(CancelToken::default());
+        plain.inspect(&pdf, Limits::TEXT_LAYER, &control).unwrap();
+    });
+    let size: u64 = store_files(home.path())
+        .iter()
+        .map(|(_, b)| b.len() as u64)
+        .sum();
+    eprintln!(
+        "store: {} files, {} KB",
+        store_files(home.path()).len(),
+        size / 1024
+    );
+}
