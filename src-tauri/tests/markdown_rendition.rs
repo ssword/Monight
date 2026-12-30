@@ -2,7 +2,7 @@
 
 use monight_lib::markdown_protocol::{Limits, PageSource, PageStatus};
 use monight_lib::markdown_rendition::{
-    markdown_destination, ConvertError, Converter, Destination, Rendition,
+    markdown_destination, CancelToken, Control, ConvertError, Converter, Destination, Rendition,
 };
 
 fn converter() -> Converter {
@@ -209,6 +209,114 @@ fn a_missing_helper_is_reported_not_panicked() {
         )
         .unwrap_err();
     assert_eq!(error.code(), "unavailable");
+}
+
+fn report() -> Vec<u8> {
+    fixture("markdown/mixed-report.pdf")
+}
+
+#[test]
+fn progress_reports_each_page_as_it_arrives_in_order() {
+    let seen = std::sync::Mutex::new(Vec::new());
+    let control = Control::new(CancelToken::default()).on_progress(|done| {
+        seen.lock().unwrap().push(done);
+    });
+    let rendition = converter()
+        .convert_controlled(&report(), None, Limits::TEXT_LAYER, &control)
+        .unwrap();
+    assert_eq!(rendition.pages.len(), 4);
+    assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3, 4]);
+}
+
+#[test]
+fn a_cancel_before_the_helper_starts_converts_nothing() {
+    let token = CancelToken::default();
+    assert!(token.cancel());
+    let error = converter()
+        .convert_controlled(&report(), None, Limits::TEXT_LAYER, &Control::new(token))
+        .unwrap_err();
+    assert_eq!(error, ConvertError::Cancelled);
+}
+
+#[test]
+fn an_export_cancelled_when_its_last_page_arrives_writes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let destination = folder.path().join("report.md");
+    let token = CancelToken::default();
+    let canceller = token.clone();
+    let control = Control::new(token).on_progress(move |done| {
+        if done == 4 {
+            canceller.cancel();
+        }
+    });
+    let error = converter()
+        .export_controlled(
+            &report(),
+            None,
+            Limits::TEXT_LAYER,
+            &chosen(&destination),
+            &control,
+        )
+        .unwrap_err();
+    assert_eq!(error, ConvertError::Cancelled);
+    assert_eq!(
+        std::fs::read_dir(folder.path()).unwrap().count(),
+        0,
+        "neither the file nor a staged copy is left"
+    );
+}
+
+#[test]
+fn a_cancel_after_the_file_is_published_is_too_late_and_the_file_is_whole() {
+    let folder = tempfile::tempdir().unwrap();
+    let destination = folder.path().join("report.md");
+    let token = CancelToken::default();
+    let outcome = converter()
+        .export_controlled(
+            &report(),
+            None,
+            Limits::TEXT_LAYER,
+            &chosen(&destination),
+            &Control::new(token.clone()),
+        )
+        .unwrap();
+    assert_eq!(outcome.page_count, 4);
+    assert!(!token.cancel(), "the export already finished");
+    let file = std::fs::read_to_string(&destination).unwrap();
+    assert!(file.contains("<!-- Page 4 (could not be converted) -->"));
+}
+
+#[test]
+fn a_cancel_that_wins_the_race_for_the_write_stops_it() {
+    // The publish step takes the same gate as cancel, so exactly one of them wins.
+    let token = CancelToken::default();
+    assert!(token.commit());
+    assert!(!token.cancel(), "committed: too late");
+    let other = CancelToken::default();
+    assert!(other.cancel());
+    assert!(!other.commit(), "cancelled: must not write");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn cancel_kills_a_running_helper_promptly() {
+    let token = CancelToken::default();
+    let canceller = token.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        canceller.cancel();
+    });
+    let started = std::time::Instant::now();
+    let error = converter()
+        .convert_with_test_hook_controlled(
+            &report(),
+            Limits::TEXT_LAYER,
+            "spin",
+            &Control::new(token),
+        )
+        .unwrap_err();
+    assert_eq!(error, ConvertError::Cancelled);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }
 
 /// The failure hooks exist only in debug builds of the helper (and of the module that sends

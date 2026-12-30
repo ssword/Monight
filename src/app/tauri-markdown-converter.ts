@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import {
   MarkdownConversionError,
   type MarkdownConversionErrorCode,
@@ -7,6 +7,10 @@ import {
   type MarkdownExportOutcome,
   type MarkdownRendition,
 } from '../reader/markdown-rendition';
+
+interface ProgressChannel {
+  onmessage: (message: { done: number }) => void;
+}
 
 type InvokeCommand = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -18,7 +22,10 @@ const CODES: readonly MarkdownConversionErrorCode[] = [
   'timedOut',
   'unavailable',
   'writeFailed',
+  'cancelled',
 ];
+
+const CANCELLED = 'The export was cancelled.';
 
 /** The native commands answer a failure with `{ code, message }`; anything else is unavailable. */
 function conversionError(error: unknown): MarkdownConversionError {
@@ -37,7 +44,9 @@ function conversionError(error: unknown): MarkdownConversionError {
 
 export function createTauriMarkdownConverter(
   invokeCommand: InvokeCommand = invoke,
+  createChannel: () => ProgressChannel = () => new Channel<{ done: number }>(),
 ): MarkdownConverter {
+  let exports = 0;
   const call = async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
     try {
       return await invokeCommand<T>(command, args);
@@ -59,12 +68,31 @@ export function createTauriMarkdownConverter(
     chooseDestination: (fileName) =>
       call<MarkdownExportDestination | null>('choose_markdown_destination', { fileName }),
     releaseDestination: (token) => call<void>('release_markdown_destination', { token }),
-    exportMarkdown: (sourceToken, destinationToken, options = {}) =>
-      call<MarkdownExportOutcome>('export_markdown', {
-        sourceToken,
-        destinationToken,
-        pages: options.pages ?? null,
-      }),
+    exportMarkdown: async (sourceToken, destinationToken, options = {}) => {
+      const { signal, onProgress } = options;
+      if (signal?.aborted) throw new MarkdownConversionError('cancelled', CANCELLED);
+      // The id lets a cancel reach this export, and nothing else, even if it arrives first.
+      exports += 1;
+      const exportId = `export-${exports}`;
+      const channel = createChannel();
+      channel.onmessage = (message) => onProgress?.(message.done);
+      const cancel = () => {
+        void invokeCommand('cancel_markdown_export', { exportId }).catch(() => undefined);
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        return await call<MarkdownExportOutcome>('export_markdown', {
+          sourceToken,
+          destinationToken,
+          pages: options.pages ?? null,
+          exportId,
+          onProgress: channel,
+        });
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+        channel.onmessage = () => undefined;
+      }
+    },
   };
 }
 

@@ -214,7 +214,61 @@
             </form>
         </dialog>
 
+        <dialog
+            id="markdown-export-dialog"
+            class="app-dialog"
+            aria-labelledby="markdown-export-title"
+            aria-describedby="markdown-export-summary"
+        >
+            <form method="dialog">
+                <h2 id="markdown-export-title">Export as Markdown</h2>
+                <p id="markdown-export-summary" data-markdown-export-summary>Choose the pages to export.</p>
+                <fieldset class="dialog-choices">
+                    <legend>Pages to export</legend>
+                    <label class="dialog-choice">
+                        <input type="radio" name="scope" value="all" checked />
+                        <span data-markdown-export-all>All pages</span>
+                    </label>
+                    <label class="dialog-choice">
+                        <input type="radio" name="scope" value="range" />
+                        <span>Page range</span>
+                    </label>
+                    <input
+                        name="range"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="3-7, 10"
+                        aria-label="Page range"
+                        aria-describedby="markdown-export-hint markdown-export-error"
+                    />
+                    <p id="markdown-export-hint" class="dialog-hint">Use page numbers, like 3, 5-8 or 1-3, 9.</p>
+                    <p id="markdown-export-error" class="dialog-error" role="alert" hidden></p>
+                </fieldset>
+                <div class="dialog-actions">
+                    <button type="button" class="dialog-secondary" data-dialog-cancel>Cancel</button>
+                    <button type="submit" class="dialog-primary">Export…</button>
+                </div>
+            </form>
+        </dialog>
+
         <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+        <!-- Progress of Markdown conversion (src/app/rendition-progress.ts): not modal, so reading goes on. -->
+        <div
+            id="rendition-progress"
+            class="rendition-progress"
+            role="group"
+            aria-labelledby="rendition-progress-label"
+            hidden
+        >
+            <p id="rendition-progress-label" class="rendition-progress-label"></p>
+            <progress aria-labelledby="rendition-progress-label" max="1"></progress>
+            <p class="rendition-progress-detail"></p>
+            <button type="button" class="dialog-secondary" data-rendition-cancel>Cancel</button>
+        </div>
+        <div id="rendition-progress-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
 </body>

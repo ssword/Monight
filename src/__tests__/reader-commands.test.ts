@@ -139,6 +139,7 @@ describe('Reader Commands', () => {
       readerCommandStates(input(overrides)).find(({ id }) => id === 'file.export-markdown');
 
     expect(stateOf({})?.enabled).toBe(true);
+    expect(stateOf({ renditionBusy: true })?.enabled).toBe(false);
     expect(stateOf({ activeDocument: null, documentCount: 0 })?.enabled).toBe(false);
     for (const platform of ['mac', 'other'] as const) {
       const keybinds = defaultKeybinds(platform);
@@ -376,6 +377,7 @@ const input = (overrides: Partial<ReaderCommandStateInput> = {}): ReaderCommandS
   currentPageBookmarked: false,
   magnifierVisible: false,
   textSelected: false,
+  renditionBusy: false,
   itemStepping: { previous: true, next: true },
   ...overrides,
 });

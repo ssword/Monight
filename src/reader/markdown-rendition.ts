@@ -30,6 +30,17 @@ export interface MarkdownRenditionOptions {
   readonly pages?: readonly number[];
 }
 
+export interface MarkdownExportOptions extends MarkdownRenditionOptions {
+  /** Aborting stops the conversion and leaves no file; a cancelled export rejects with code 'cancelled'. */
+  readonly signal?: AbortSignal;
+  /**
+   * Pages converted so far, called with 0 when conversion starts and then as each page
+   * arrives. The text of a Document is read in one pass, so pages may arrive together
+   * after a quiet stretch with no calls.
+   */
+  readonly onProgress?: (pagesDone: number) => void;
+}
+
 export interface MarkdownExportDestination {
   readonly token: string;
   readonly fileName: string;
@@ -48,7 +59,8 @@ export type MarkdownConversionErrorCode =
   | 'crashed'
   | 'timedOut'
   | 'unavailable'
-  | 'writeFailed';
+  | 'writeFailed'
+  | 'cancelled';
 
 /** A conversion that failed, with a code to branch on and a message fit for the reader. */
 export class MarkdownConversionError extends Error {
@@ -70,6 +82,6 @@ export interface MarkdownConverter {
   exportMarkdown(
     sourceToken: string,
     destinationToken: string,
-    options?: MarkdownRenditionOptions,
+    options?: MarkdownExportOptions,
   ): Promise<MarkdownExportOutcome>;
 }

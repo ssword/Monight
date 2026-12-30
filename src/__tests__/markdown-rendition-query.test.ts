@@ -154,9 +154,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       ?.exportMarkdown({ fileName: 'report.md' });
 
     expect(converter.chooseDestination).toHaveBeenCalledWith('report.md');
-    expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {
-      fileName: 'report.md',
-    });
+    expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {});
     expect(outcome).toEqual({ pageCount: 2, notConverted: [2] });
     expect(reader.snapshot()).toEqual(before);
   });
@@ -203,5 +201,49 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     await expect(
       reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' }),
     ).rejects.toMatchObject({ code: 'copyProhibited', message: 'This PDF prohibits copying.' });
+  });
+
+  it('converts only the chosen pages and reports progress starting at zero', async () => {
+    const converter = fakeConverter({ chooseDestination: vi.fn(async () => destination) });
+    const reader = await openReader(converter);
+    const progress: number[] = [];
+    const controller = new AbortController();
+
+    await reader.query(DOCUMENT.filePath)?.exportMarkdown({
+      fileName: 'report.md',
+      pages: [2, 3],
+      signal: controller.signal,
+      onProgress: (done) => progress.push(done),
+    });
+
+    expect(progress).toEqual([0]);
+    expect(converter.exportMarkdown).toHaveBeenCalledWith(
+      'source-1',
+      'dest-1',
+      expect.objectContaining({ pages: [2, 3], signal: controller.signal }),
+    );
+  });
+
+  it('releases the destination and converts nothing when the export is cancelled during the save dialog', async () => {
+    let choose: (value: typeof destination) => void = () => undefined;
+    const converter = fakeConverter({
+      chooseDestination: vi.fn(
+        () =>
+          new Promise<typeof destination>((resolve) => {
+            choose = resolve;
+          }),
+      ),
+    });
+    const reader = await openReader(converter);
+    const controller = new AbortController();
+    const pending = reader
+      .query(DOCUMENT.filePath)
+      ?.exportMarkdown({ fileName: 'report.md', signal: controller.signal });
+    controller.abort();
+    choose(destination);
+
+    await expect(pending).resolves.toBeNull();
+    expect(converter.releaseDestination).toHaveBeenCalledWith('dest-1');
+    expect(converter.exportMarkdown).not.toHaveBeenCalled();
   });
 });
