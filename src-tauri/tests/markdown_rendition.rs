@@ -254,8 +254,12 @@ fn a_pdf_that_opens_without_a_password_is_not_password_protected() {
 /// The fixture PDFs encrypted by the test itself, so a rule can be tried in combinations the
 /// stored fixtures don't cover.
 fn encrypted_report(user: &str, permissions: lopdf_helper::Permissions) -> Vec<u8> {
+    encrypted(&fixture("markdown/mixed-report.pdf"), user, permissions)
+}
+
+fn encrypted(pdf: &[u8], user: &str, permissions: lopdf_helper::Permissions) -> Vec<u8> {
     use lopdf_helper::{Document, EncryptionState, EncryptionVersion};
-    let mut document = Document::load_mem(&fixture("markdown/mixed-report.pdf")).unwrap();
+    let mut document = Document::load_mem(pdf).unwrap();
     let id = lopdf_helper::Object::string_literal(b"0123456789abcdef".to_vec());
     document.trailer.set("ID", vec![id.clone(), id]);
     let state = EncryptionState::try_from(EncryptionVersion::V2 {
@@ -366,7 +370,20 @@ fn files_containing(
 fn exporting_a_protected_pdf_writes_nothing_but_the_exported_file() {
     use lopdf_helper::Permissions;
     let secret = "pw-canary-7f3a91c2";
-    let pdf = encrypted_report(secret, Permissions::COPYABLE | Permissions::PRINTABLE);
+    // A heading of this test's own, of the same length so the file's offsets hold: the tests
+    // running beside this one export the report too, into the same temporary folder.
+    let (heading, marker) = (b"Harbour Overview", b"Canary 5e81 Page");
+    let mut report = fixture("markdown/mixed-report.pdf");
+    let at = report
+        .windows(heading.len())
+        .position(|w| w == heading)
+        .expect("the report's heading");
+    report[at..at + marker.len()].copy_from_slice(marker);
+    let pdf = encrypted(
+        &report,
+        secret,
+        Permissions::COPYABLE | Permissions::PRINTABLE,
+    );
     let folder = tempfile::tempdir().unwrap();
     let started = std::time::SystemTime::now();
     converter()
@@ -388,19 +405,18 @@ fn exporting_a_protected_pdf_writes_nothing_but_the_exported_file() {
     assert!(!exported
         .windows(secret.len())
         .any(|w| w == secret.as_bytes()));
+    assert!(exported.windows(marker.len()).any(|w| w == marker));
     // Neither the password nor decrypted text is left anywhere an export could write: the
     // destination folder and the temporary folder the helper works in.
     for root in [folder.path(), std::env::temp_dir().as_path()] {
         let leaks = files_containing(root, secret.as_bytes(), 2, started);
         assert!(leaks.is_empty(), "password found in {leaks:?}");
     }
-    let decrypted_marker = b"Harbour Overview";
-    let temp_leaks: Vec<_> =
-        files_containing(std::env::temp_dir().as_path(), decrypted_marker, 2, started)
-            .into_iter()
-            // The exported file itself is meant to hold the text.
-            .filter(|p| !p.starts_with(folder.path()))
-            .collect();
+    let temp_leaks: Vec<_> = files_containing(std::env::temp_dir().as_path(), marker, 2, started)
+        .into_iter()
+        // The exported file itself is meant to hold the text.
+        .filter(|p| !p.starts_with(folder.path()))
+        .collect();
     assert!(
         temp_leaks.is_empty(),
         "decrypted text found in {temp_leaks:?}"

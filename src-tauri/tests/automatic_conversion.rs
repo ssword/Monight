@@ -522,27 +522,25 @@ fn a_document_to_be_recognized_throughout_waits_as_a_whole() {
 fn a_slow_automatic_page_gets_longer_before_it_counts_against_the_document() {
     require_runtime();
     let scan = fixture("ocr/scanned-statement.pdf");
-    let tight = Limits {
-        per_page_seconds: 8,
-        ..Limits::OCR
-    };
-    // Page 2 takes over nine seconds: too long for a run at normal priority...
-    let slow = |folder: &Path| {
-        converter(folder)
-            .with_limits(tight)
-            .with_helper_hook("sleepAtPage=2;sleepAtPage=2;sleepAtPage=2")
-    };
+    let allowance = 2;
+    // Page 1 never finishes, so only its allowance ends it. Nothing here depends on how fast
+    // this computer recognizes a page, which macOS can slow down many times in the background.
     let home = tempfile::tempdir().unwrap();
-    let asked = slow(home.path())
-        .store_pages(&scan, None, Limits::TEXT_LAYER, &control())
+    let stuck = converter(home.path())
+        .with_limits(Limits {
+            per_page_seconds: allowance,
+            ..Limits::OCR
+        })
+        .with_helper_hook("spinAtPage=1");
+    let started = std::time::Instant::now();
+    let unasked = stuck
+        .store_automatically(&scan, 1, &plugged_in(), &control())
         .unwrap();
-    assert!(asked.not_converted.contains(&2), "{asked:?}");
-
-    // ...but not for one that may be running on an efficiency core behind everything else.
-    let home = tempfile::tempdir().unwrap();
-    let unasked = automatically(&slow(home.path()), &scan).unwrap();
-    assert_eq!(
-        (unasked.converted_pages, unasked.not_converted),
-        (3, vec![])
+    // Six times as long, because it may be running on an efficiency core behind everything else.
+    assert!(
+        started.elapsed().as_secs() >= allowance * 6,
+        "stopped after {:?}",
+        started.elapsed()
     );
+    assert_eq!(unasked.not_converted, [1]);
 }
