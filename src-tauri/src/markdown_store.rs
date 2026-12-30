@@ -16,6 +16,7 @@
 use crate::markdown_protocol::{OcrIdentity, PageSource, PageStatus, RenditionPage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -24,6 +25,13 @@ const MAGIC: &[u8; 8] = b"MONPAGE1";
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Using a page again moves its last-used date forward only when it is this old.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Stored text unused for this long is deleted.
+pub const EXPIRES_AFTER: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+/// A launch this long after the last check might be a long absence or a clock that leapt
+/// ahead, and cannot be told apart. Expiry then waits for a later launch to see the same.
+const SUSPICIOUS_GAP: Duration = EXPIRES_AFTER;
+const GAP_CONFIRMED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A store of converted pages in one directory. Opening it creates nothing.
 #[derive(Clone, Debug)]
@@ -68,6 +76,21 @@ struct Record {
     recognize_all: bool,
     #[serde(default)]
     page_count: u32,
+    /// The content digests of the Document's pages, so Settings can tell which stored pages
+    /// belong together. Never a name or a path.
+    #[serde(default)]
+    pages: Vec<String>,
+}
+
+/// What the store holds, for Settings. Counting never counts as using what is stored.
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Documents that have at least one stored page. An edited Document is one Document, not
+    /// one for each version of it that left a record behind.
+    pub documents: u64,
+    /// Everything the store holds on disk. Nothing, when no page is stored.
+    pub bytes: u64,
 }
 
 impl Store {
@@ -210,18 +233,32 @@ impl Store {
     }
 
     /// Notes that the Document is in use, creating its record when it has none.
-    pub fn remember_document(&self, document: &str, page_count: u32) {
+    pub fn remember_document(&self, document: &str, page_count: u32, pages: &[&str]) {
         if !is_digest(document) {
             return;
         }
         let path = self.document_path(document);
         let known = self.read_record(&path);
         match known {
-            Some(record) if record.page_count == page_count => touch(&path),
+            Some(record)
+                if record.page_count == page_count
+                    && record
+                        .pages
+                        .iter()
+                        .map(String::as_str)
+                        .eq(pages.iter().copied()) =>
+            {
+                touch(&path)
+            }
             other => {
                 let record = Record {
                     recognize_all: other.is_some_and(|r| r.recognize_all),
                     page_count,
+                    pages: pages
+                        .iter()
+                        .filter(|p| is_digest(p))
+                        .map(|p| (*p).to_owned())
+                        .collect(),
                 };
                 if let Ok(bytes) = encode(&record) {
                     let _ = crate::recovery_drafts::write_atomic(&self.root, &path, &bytes);
@@ -244,11 +281,226 @@ impl Store {
             return Err("That is not a Document identity".into());
         }
         let path = self.document_path(document);
+        let known = self.read_record(&path);
         let record = Record {
             recognize_all,
-            page_count: self.read_record(&path).map_or(0, |r| r.page_count),
+            page_count: known.as_ref().map_or(0, |r| r.page_count),
+            pages: known.map(|r| r.pages).unwrap_or_default(),
         };
         crate::recovery_drafts::write_atomic(&self.root, &path, &encode(&record)?)
+    }
+
+    /// What is stored, without reading or moving the date of any page.
+    pub fn usage(&self) -> Usage {
+        let mut contents = std::collections::HashSet::new();
+        let mut records = Vec::new();
+        let mut bytes = 0u64;
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Usage::default();
+        };
+        for entry in entries.flatten() {
+            // A link is not one of our files, and is never followed.
+            let Ok(metadata) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match owned_name(&name) {
+                Some(Owned::Page(content)) => {
+                    contents.insert(content);
+                    bytes += metadata.len();
+                }
+                Some(Owned::Record) => {
+                    bytes += metadata.len();
+                    records.push((entry.path(), name, metadata.modified().ok()));
+                }
+                None => {}
+            }
+        }
+        if contents.is_empty() {
+            return Usage::default();
+        }
+        // Newest first: a record is a version of a Document already counted when most of its
+        // stored pages are the same pages.
+        records.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        let mut counted: Vec<std::collections::HashSet<String>> = Vec::new();
+        for (path, _, _) in &records {
+            let Some(record) = self.read_record_quietly(path) else {
+                continue;
+            };
+            let stored: std::collections::HashSet<String> = record
+                .pages
+                .into_iter()
+                .filter(|p| contents.contains(p))
+                .collect();
+            if stored.is_empty() {
+                continue;
+            }
+            let version = counted
+                .iter()
+                .any(|seen| stored.intersection(seen).count() * 2 >= stored.len());
+            if !version {
+                counted.push(stored);
+            }
+        }
+        Usage {
+            documents: counted.len() as u64,
+            bytes,
+        }
+    }
+
+    /// Removes every file the store made: pages, records, the expiry marker and staged files
+    /// a crash left behind. Nothing else in the folder is touched, no link is followed, and a
+    /// store folder that is itself a link is refused. A conversion running at the time is not
+    /// affected: pages it finishes afterwards are simply stored again.
+    pub fn clear(&self) -> Result<(), String> {
+        match std::fs::symlink_metadata(&self.root) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err("The stored text folder is not a plain folder".into())
+            }
+            Ok(m) if !m.is_dir() => return Err("The stored text folder is not a folder".into()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
+        let mut failed = None;
+        for entry in std::fs::read_dir(&self.root)
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let staged = is_staged_name(&name);
+            if !staged && owned_name(&name).is_none() && name != EXPIRY_MARKER {
+                continue;
+            }
+            let path = entry.path();
+            // `symlink_metadata` does not follow: only plain files are removed.
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            // A staged file may be open in a conversion that is writing right now.
+            if let Err(error) = crate::recovery_drafts::remove_if_present(&path) {
+                if !staged {
+                    failed = Some(error);
+                }
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Deletes what has not been used for 90 days. Meant to run once after launch, off the main
+    /// thread. Only real use moves a last-used date: reading a page, converting, or asking
+    /// about a Document that is open. Reading usage in Settings does not.
+    pub fn expire(&self) {
+        self.expire_at(SystemTime::now());
+    }
+
+    /// `expire` as of `now`. Safe beside another process doing the same or converting: a file
+    /// is only ever deleted whole, and one that disappears is converted again when wanted.
+    ///
+    /// A wrong clock must not wipe recent text. A file that looks newer than now is never
+    /// old. When the clock reads before the last check, nothing is deleted. When it reads
+    /// more than 90 days after the last check, which a long absence and a clock that leapt
+    /// ahead both look like, nothing is deleted until a launch at least a day later still
+    /// sees the same.
+    pub fn expire_at(&self, now: SystemTime) {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        let Ok(since_epoch) = now.duration_since(SystemTime::UNIX_EPOCH) else {
+            return;
+        };
+        let marker = self.root.join(EXPIRY_MARKER);
+        let (checked, gap_seen) = read_marker(&marker);
+        let mut delete = true;
+        let mut gap = None;
+        if let Some(checked) = checked {
+            if since_epoch < checked {
+                return;
+            }
+            if since_epoch - checked > SUSPICIOUS_GAP {
+                match gap_seen {
+                    Some(seen)
+                        if since_epoch >= seen && since_epoch - seen >= GAP_CONFIRMED_AFTER => {}
+                    Some(seen) if since_epoch >= seen => {
+                        delete = false;
+                        gap = Some(seen);
+                    }
+                    _ => {
+                        delete = false;
+                        gap = Some(since_epoch);
+                    }
+                }
+            }
+        }
+        if !delete {
+            write_marker(&self.root, &marker, checked.unwrap_or_default(), gap);
+            return;
+        }
+        let mut pages: HashMap<String, SystemTime> = HashMap::new();
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = path.symlink_metadata() else {
+                continue;
+            };
+            let Some(used) = metadata
+                .is_file()
+                .then(|| metadata.modified().ok())
+                .flatten()
+            else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match owned_name(&name) {
+                Some(Owned::Page(content)) => {
+                    let newest = pages.entry(content).or_insert(used);
+                    *newest = (*newest).max(used);
+                    files.push((path, used, None));
+                }
+                Some(Owned::Record) => files.push((path, used, Some(()))),
+                None => {}
+            }
+        }
+        for (path, used, record) in files {
+            let mut used = used;
+            if record.is_some() {
+                // A Document is in use while any of its pages is.
+                if let Some(record) = self.read_record_quietly(&path) {
+                    for page in &record.pages {
+                        if let Some(&when) = pages.get(page) {
+                            used = used.max(when);
+                        }
+                    }
+                }
+            }
+            let expired = now
+                .duration_since(used)
+                .is_ok_and(|age| age > EXPIRES_AFTER);
+            if expired {
+                // Used again by another process since looking? Then it is not old.
+                let still_old = path
+                    .symlink_metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .is_some_and(|m| now.duration_since(m).is_ok_and(|age| age > EXPIRES_AFTER));
+                if still_old {
+                    let _ = crate::recovery_drafts::remove_if_present(&path);
+                }
+            }
+        }
+        write_marker(&self.root, &marker, since_epoch, None);
+    }
+
+    /// Like `read_record`, and never deletes anything.
+    fn read_record_quietly(&self, path: &Path) -> Option<Record> {
+        let metadata = std::fs::metadata(path).ok()?;
+        (metadata.is_file() && metadata.len() <= MAX_FILE_BYTES)
+            .then(|| std::fs::read(path).ok())
+            .flatten()
+            .and_then(|bytes| decode::<Record>(&bytes))
     }
 
     fn read_record(&self, path: &Path) -> Option<Record> {
@@ -267,6 +519,56 @@ impl Store {
 /// Content and Document digests are 64 lowercase hex digits: nothing else becomes a file name.
 fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Remembers when the store last checked for expired text. See `expire`.
+const EXPIRY_MARKER: &str = "expiry";
+
+/// When the last check was and, if a launch has since seen a suspicious gap, when.
+fn read_marker(path: &Path) -> (Option<Duration>, Option<Duration>) {
+    let text = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file() && m.len() < 256)
+        .and_then(|_| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let mut parts = text.split_whitespace().map(|p| p.parse::<u64>().ok());
+    let seconds = |part: Option<Option<u64>>| part.flatten().map(Duration::from_secs);
+    (seconds(parts.next()), seconds(parts.next()))
+}
+
+fn write_marker(root: &Path, path: &Path, checked: Duration, gap: Option<Duration>) {
+    let text = match gap {
+        Some(gap) => format!("{} {}", checked.as_secs(), gap.as_secs()),
+        None => checked.as_secs().to_string(),
+    };
+    let _ = crate::recovery_drafts::write_atomic(root, path, text.as_bytes());
+}
+
+/// The name a staged file has until it is moved into place.
+fn is_staged_name(name: &str) -> bool {
+    name.starts_with(".tmp")
+}
+
+enum Owned {
+    /// A stored page, by the content digest in its name.
+    Page(String),
+    Record,
+}
+
+/// Whether a file name is one the store gives its own files, which are the only files it ever
+/// reads, counts or deletes.
+fn owned_name(name: &str) -> Option<Owned> {
+    if let Some(rest) = name.strip_prefix("p-") {
+        let (content, kind) = rest.split_once('-')?;
+        let kind_ok = kind == "text"
+            || kind
+                .strip_prefix("ocr")
+                .is_some_and(|d| matches!(d, "0" | "90" | "180" | "270"));
+        return (is_digest(content) && kind_ok).then(|| Owned::Page(content.to_owned()));
+    }
+    name.strip_prefix("d-")
+        .filter(|d| is_digest(d))
+        .map(|_| Owned::Record)
 }
 
 /// The file: a marker, a digest of the body so damage is noticed, and the body.

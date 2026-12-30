@@ -7,6 +7,7 @@ import '../styles/dialogs.css';
 import { sameChord } from './accelerators';
 import { KeybindEditor } from './keybind-editor';
 import { type MoonightSettings, normalizeAnnotationDisplayName, SettingsManager } from './settings';
+import { setupStoredText } from './stored-text';
 
 // Initialize settings manager
 const settingsManager = new SettingsManager('settings');
@@ -177,6 +178,8 @@ function setupSettingListeners(): void {
       await emit('clear-reading-history');
     }
   });
+
+  setupStoredText();
 
   // Reset settings button
   const resetButton = document.getElementById('reset-settings');
