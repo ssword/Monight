@@ -122,7 +122,7 @@ describe('conversion progress card', () => {
     context().report(5);
     cancel().click();
     expect(coordinator.activity()).toMatchObject({ cancelling: true });
-    expect(cancel().disabled).toBe(true);
+    expect(cancel().getAttribute('aria-disabled')).toBe('true');
     expect(cancel().textContent).toBe('Cancelling…');
     expect(announcements()).toMatch(/cancelling/i);
     if (started.accepted) await started.result;

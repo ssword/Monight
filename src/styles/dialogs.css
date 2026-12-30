@@ -217,6 +217,26 @@
   accent-color: var(--accent-color, #ffd48c);
 }
 
+.rendition-progress progress {
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text-primary, #fbfdff), transparent 82%);
+}
+
+.rendition-progress progress::-webkit-progress-bar {
+  background: color-mix(in srgb, var(--text-primary, #fbfdff), transparent 82%);
+}
+
+.rendition-progress progress::-webkit-progress-value {
+  background: var(--accent-color, #ffd48c);
+}
+
+.rendition-progress progress::-moz-progress-bar {
+  background: var(--accent-color, #ffd48c);
+}
+
 .rendition-progress-detail {
   grid-column: 1;
   color: var(--text-secondary, #8faecf);
@@ -240,7 +260,7 @@
   outline-offset: 1px;
 }
 
-.rendition-progress button:disabled {
+.rendition-progress button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }

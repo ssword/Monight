@@ -183,7 +183,7 @@ export function requestMarkdownExportRange({
   const pages = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`;
   if (summary)
     summary.textContent = `${fileName} has ${pages}. Choose which to export as Markdown.`;
-  if (allLabel) allLabel.textContent = `All pages (${pages})`;
+  if (allLabel) allLabel.textContent = `All pages (${pageCount})`;
   all.checked = true;
   input.value = '';
   const clearError = () => {

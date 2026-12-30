@@ -41,7 +41,7 @@ export function mountRenditionProgress({
       announcedStart = false;
       announcedQuarter = 0;
       announcedCancelling = false;
-      cancel.disabled = false;
+      cancel.removeAttribute('aria-disabled');
       cancel.textContent = 'Cancel';
       if (hadFocus) restoreFocus();
       return;
@@ -50,7 +50,9 @@ export function mountRenditionProgress({
     const count = total ?? 0;
     root.hidden = false;
     label.textContent = activity.label;
-    cancel.disabled = cancelling;
+    // Not `disabled`: that would drop focus from the button the reader just pressed.
+    if (cancelling) cancel.setAttribute('aria-disabled', 'true');
+    else cancel.removeAttribute('aria-disabled');
     cancel.textContent = cancelling ? 'Cancelling…' : 'Cancel';
     if (done === 0) {
       // The text of the pages is read in one pass first: no numbers until pages arrive.
@@ -82,7 +84,9 @@ export function mountRenditionProgress({
     }
   };
 
-  const handleCancel = () => void coordinator.cancel();
+  const handleCancel = () => {
+    if (cancel.getAttribute('aria-disabled') !== 'true') void coordinator.cancel();
+  };
   const handleKey = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
       event.preventDefault();

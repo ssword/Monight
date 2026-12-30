@@ -36,7 +36,7 @@ describe('Export as Markdown dialog', () => {
     const result = open();
     expect(dialog().open).toBe(true);
     expect(field<HTMLInputElement>('input[value="all"]').checked).toBe(true);
-    expect(field('[data-markdown-export-all]').textContent).toBe('All pages (20 pages)');
+    expect(field('[data-markdown-export-all]').textContent).toBe('All pages (20)');
     submit();
     expect(await result).toEqual({ ok: true, pages: null, count: 20 });
     expect(dialog().open).toBe(false);
