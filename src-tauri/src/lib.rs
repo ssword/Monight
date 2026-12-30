@@ -17,6 +17,7 @@ mod external_reader_contract;
 pub mod markdown_protocol;
 pub mod markdown_rendition;
 mod menu;
+pub mod ocr_runtime;
 #[cfg(target_os = "macos")]
 mod pdf_print;
 #[cfg(target_os = "macos")]
