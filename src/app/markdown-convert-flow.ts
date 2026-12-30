@@ -97,15 +97,14 @@ export function createMarkdownConvertFlow({
           record(target.filePath, { version, notConverted, wholeDocument: true });
         }
         notify(summary(result.value), 'info');
-        if (notConverted.length > 0 || lowConfidence.length > 0) {
-          showPagesToCheck({
-            filePath: target.filePath,
-            title: target.title,
-            failed: notConverted,
-            lowConfidence,
-            madeFile: false,
-          });
-        }
+        // Also when empty: it takes down this Document's older list, which is no longer true.
+        showPagesToCheck({
+          filePath: target.filePath,
+          title: target.title,
+          failed: notConverted,
+          lowConfidence,
+          madeFile: false,
+        });
       }
     },
   };
