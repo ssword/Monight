@@ -35,11 +35,13 @@ impl Limits {
         per_page_seconds: 0,
     };
 
-    /// Pages that may need OCR. The engine's models and a rendered page take memory the text
+    /// Pages that may need OCR. Measured peak with the 2 million pixel render budget: 0.75 GB on
+    /// a 14-page public book, 0.4 GB on 17 real scans, flat over 34 pages; 2.5 GiB leaves room for
+    /// the second engine worker that machines with 8 or more cores start. The engine's models and a rendered page take memory the text
     /// path never does. The CPU figure is a backstop for a runaway: the wall-clock limit,
     /// which grows with the page count, is what normally ends a stuck conversion.
     pub const OCR: Limits = Limits {
-        memory_bytes: 4 * 1024 * 1024 * 1024,
+        memory_bytes: 2560 * 1024 * 1024,
         cpu_seconds: 6 * 60 * 60,
         wall_seconds: 120,
         per_page_seconds: 60,
