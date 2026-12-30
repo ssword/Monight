@@ -258,5 +258,9 @@ describe('automatic conversion', () => {
     show('/a.pdf');
     await wait();
     expect(started()).toEqual(['/a.pdf', '/b.pdf', '/a.pdf']);
+    await run().finish();
+    show('/b.pdf');
+    await wait();
+    expect(started()).toEqual(['/a.pdf', '/b.pdf', '/a.pdf', '/b.pdf']);
   });
 });

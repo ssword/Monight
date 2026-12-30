@@ -67,6 +67,8 @@ export function createAutomaticConversion(): AutomaticLane {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let readerBusy = false;
   let run: Run | null = null;
+  /** The Document that was being read when stored text was cleared, until the reader leaves it. */
+  let held: string | null = null;
   /** The version of each Document that needs nothing more: converted, or failed. */
   const done = new Map<string, string>();
   const listeners = new Set<(documentPath: string) => void>();
@@ -96,6 +98,7 @@ export function createAutomaticConversion(): AutomaticLane {
   const pump = (): void => {
     if (!enabled || !settled || readerBusy || run || !active) return;
     const document = active;
+    if (held === document.documentPath) return;
     if (done.get(document.documentPath) === document.version) return;
     const current: Run = {
       documentPath: document.documentPath,
@@ -124,6 +127,7 @@ export function createAutomaticConversion(): AutomaticLane {
         pump();
         return;
       }
+      held = null;
       if (run && run.documentPath !== document?.documentPath) run.pause.abort();
       arm();
     },
@@ -137,7 +141,7 @@ export function createAutomaticConversion(): AutomaticLane {
       done.clear();
       run?.stop.abort();
       // Not straight back into the store: the Document being read waits for another visit.
-      if (active) done.set(active.documentPath, active.version);
+      held = active?.documentPath ?? null;
     },
     onRunEnded(listener) {
       listeners.add(listener);
@@ -151,6 +155,7 @@ export function createAutomaticConversion(): AutomaticLane {
     readerJobEnded(documentPath) {
       // What it was asked to do, such as recognizing every page, can leave pages to redo.
       done.delete(documentPath);
+      if (held === documentPath) held = null;
       readerBusy = false;
       arm();
     },
