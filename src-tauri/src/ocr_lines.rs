@@ -36,13 +36,15 @@ impl Item {
     }
 }
 
-/// The Markdown text of a page: its lines, escaped, one per line.
+/// The Markdown text of a page: its lines, escaped, one per line, each but the last ending in a hard break.
 pub fn page_markdown(spans: &[Span]) -> String {
     build_lines(spans)
         .iter()
         .map(|line| escape_line(line))
         .collect::<Vec<_>>()
-        .join("\n")
+        // Two trailing spaces end a line inside a paragraph (a Markdown hard break), so a
+        // viewer shows the page's lines as lines and a statement's rows do not run together.
+        .join("  \n")
 }
 
 /// The page's lines in reading order, as plain text.

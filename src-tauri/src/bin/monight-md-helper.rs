@@ -88,8 +88,8 @@ fn ocr_identity() -> Option<OcrIdentity> {
 }
 
 fn convert(request: &Request, pdf: &[u8]) {
-    let page_count = match inspect(pdf) {
-        Ok(count) => count,
+    let (page_count, page_sizes) = match inspect(pdf) {
+        Ok(opened) => opened,
         Err(reason) => {
             emit(&Event::Refused {
                 reason,
@@ -128,7 +128,7 @@ fn convert(request: &Request, pdf: &[u8]) {
             Mode::RecognizeAll => true,
         };
         let rendition = if recognize {
-            match recognizer.recognize(pdf, number) {
+            match recognizer.recognize(pdf, number, page_sizes.get(&number).copied()) {
                 Ok(recognized) => recognized,
                 Err(ocr::Failure::Unavailable(detail)) => {
                     emit(&Event::Refused {
@@ -176,7 +176,7 @@ fn text_layer_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
 
 /// Opens the PDF just far enough to refuse protected files and count pages.
 /// pdf-inspector does not look at the copy permission, so the helper does.
-fn inspect(pdf: &[u8]) -> Result<u32, Refusal> {
+fn inspect(pdf: &[u8]) -> Result<(u32, std::collections::BTreeMap<u32, (f64, f64)>), Refusal> {
     use lopdf_helper::{Document, Error, Permissions};
     // Owner-only protection opens with the empty user password, like a reader would.
     let document = match Document::load_mem_with_password(pdf, "") {
@@ -190,12 +190,55 @@ fn inspect(pdf: &[u8]) -> Result<u32, Refusal> {
             return Err(Refusal::CopyProhibited);
         }
     }
-    Ok(document.get_pages().len() as u32)
+    let pages = document.get_pages();
+    let sizes = pages
+        .iter()
+        .filter_map(|(number, id)| Some((*number, page_points(&document, *id)?)))
+        .collect();
+    Ok((pages.len() as u32, sizes))
+}
+
+/// A page's width and height in points: its CropBox, else its MediaBox, either of them
+/// inherited from the page tree. Only used to choose a render resolution, so a missing or odd
+/// box simply means the default.
+fn page_points(
+    document: &lopdf_helper::Document,
+    page: lopdf_helper::ObjectId,
+) -> Option<(f64, f64)> {
+    let mut current = page;
+    for _ in 0..32 {
+        let node = document.get_dictionary(current).ok()?;
+        for key in [&b"CropBox"[..], &b"MediaBox"[..]] {
+            let Ok(entry) = node.get(key) else { continue };
+            let Ok((_, entry)) = document.dereference(entry) else {
+                continue;
+            };
+            let Ok(corners) = entry.as_array() else {
+                continue;
+            };
+            let numbers: Vec<f64> = corners
+                .iter()
+                .filter_map(|n| document.dereference(n).ok()?.1.as_float().ok())
+                .map(f64::from)
+                .collect();
+            if let [x0, y0, x1, y1] = numbers[..] {
+                let (width, height) = ((x1 - x0).abs(), (y1 - y0).abs());
+                if width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite() {
+                    return Some((width, height));
+                }
+            }
+        }
+        current = node.get(b"Parent").ok()?.as_reference().ok()?;
+    }
+    None
 }
 
 /// Recognition: PDFium renders a page without Annotations, the engine reads it, and the lines
-/// are built from the spans' boxes. Nothing here touches the network: the engine files come
-/// from the app's own resources and the crate's downloader is not compiled in.
+/// are built from the spans' boxes. The engine files come from the app's own resources and
+/// are only checked, never fetched. pdf-inspector's `ocr` feature does compile its model
+/// downloader (and an HTTP client) into this binary, because the crate cannot build without
+/// it; the code is present but never called: only `ModelStore::resolve` is used, and the
+/// download policy is set to Offline.
 mod ocr {
     use super::ocr_lines::{page_markdown, Span};
     use super::ocr_runtime;
@@ -207,6 +250,36 @@ mod ocr {
 
     /// Pages are rendered at 200 dpi: 150 lost a line of small print in the quality trial.
     const RENDER_DPI: f32 = 200.0;
+    /// A bitmap never holds more pixels than this: a page with a large page box (a scan stored at
+    /// one pixel per point) is rendered at a lower resolution instead of failing, and the engine
+    /// and the machine are not asked for gigabytes. Chosen by measurement (see the pull request).
+    const PIXEL_BUDGET: u64 = 4_200_000;
+    /// Below this the page is unreadable whatever its size; a smaller bitmap is not tried.
+    const MINIMUM_DPI: f32 = 20.0;
+    /// A page whose box is unknown is taken to be US Letter.
+    const LETTER_POINTS: (f64, f64) = (612.0, 792.0);
+
+    #[cfg(debug_assertions)]
+    pub static BUDGET_OVERRIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn pixel_budget() -> u64 {
+        #[cfg(debug_assertions)]
+        {
+            let overridden = BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::SeqCst);
+            if overridden > 0 {
+                return overridden;
+            }
+        }
+        PIXEL_BUDGET
+    }
+
+    /// 200 dpi, lowered so the page's bitmap stays within the pixel budget.
+    pub fn render_dpi(points: Option<(f64, f64)>) -> f32 {
+        let (width, height) = points.unwrap_or(LETTER_POINTS);
+        let square_inches = width * height / (72.0 * 72.0);
+        let affordable = (pixel_budget() as f64 / square_inches).sqrt() as f32;
+        affordable.clamp(MINIMUM_DPI, RENDER_DPI)
+    }
     /// Below this mean confidence a page holds no text, only noise from a blank page or a
     /// picture (the trial measured 0.13). It is not a failed page and not a doubtful one.
     const NO_TEXT_BELOW: f32 = 0.3;
@@ -285,14 +358,20 @@ mod ocr {
             })
         }
 
-        pub fn recognize(&mut self, pdf: &[u8], page: u32) -> Result<RenditionPage, Failure> {
+        pub fn recognize(
+            &mut self,
+            pdf: &[u8],
+            page: u32,
+            points: Option<(f64, f64)>,
+        ) -> Result<RenditionPage, Failure> {
             if self.loaded.is_none() {
                 self.loaded = Some(Self::load().map_err(Failure::Unavailable)?);
             }
             let loaded = self.loaded.as_ref().expect("loaded above");
             // The place to retry a low-confidence page in the other three orientations:
             // wrap this call, keep the best of four results.
-            let recognized = recognize_upright(loaded, pdf, page).map_err(|_| Failure::Page)?;
+            let recognized = recognize_upright(loaded, pdf, page, render_dpi(points))
+                .map_err(|_| Failure::Page)?;
             let spans: Vec<Span> = recognized
                 .spans
                 .iter()
@@ -321,13 +400,14 @@ mod ocr {
         }
     }
 
-    fn recognize_upright(loaded: &Loaded, pdf: &[u8], page: u32) -> Result<OcrPage, ()> {
+    fn recognize_upright(loaded: &Loaded, pdf: &[u8], page: u32, dpi: f32) -> Result<OcrPage, ()> {
         // Annotations are the reader's notes or someone else's, not the Document's text.
         let render = RenderOptions::new()
-            .dpi(RENDER_DPI)
+            .dpi(dpi)
             .annotations(false)
             .form_fields(false)
-            .max_output_bytes_per_page(96 * 1024 * 1024);
+            // Rounding can add a row and a column to the budgeted bitmap.
+            .max_output_bytes_per_page(pixel_budget() * 3 + 4 * 1024 * 1024);
         let run: OcrRun = run_ocr_pages(
             &loaded.renderer,
             &loaded.engine,
@@ -414,6 +494,10 @@ mod test_hooks {
     pub fn run(hook: &str) {
         match hook {
             "abort" => std::process::abort(),
+            budget if budget.starts_with("pixels=") => super::ocr::BUDGET_OVERRIDE.store(
+                budget["pixels=".len()..].parse().unwrap_or(0),
+                std::sync::atomic::Ordering::SeqCst,
+            ),
             "withoutRuntime" => {
                 super::ocr::WITHOUT_RUNTIME.store(true, std::sync::atomic::Ordering::SeqCst)
             }

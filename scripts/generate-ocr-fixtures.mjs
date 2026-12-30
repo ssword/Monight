@@ -32,13 +32,13 @@ const STYLE = `
   .cols { display: flex; gap: 90px; margin-top: 26px; } .cols div { width: 385px; } .cols p { white-space: normal; font-size: 28px; line-height: 40px; }
 `;
 
-async function raster(browser, body, { skew = 0 } = {}) {
+async function raster(browser, body, { skew = 0, width = WIDTH, height = HEIGHT } = {}) {
   const page = await browser.newPage({
-    viewport: { width: WIDTH, height: HEIGHT },
+    viewport: { width, height },
     deviceScaleFactor: 1,
   });
   await page.setContent(
-    `<style>${STYLE}</style><div id="sheet"><div id="content" style="transform: rotate(${skew}deg)">${body}</div></div>`,
+    `<style>${STYLE}</style><div id="sheet" style="width:${width}px;height:${height}px"><div id="content" style="transform: rotate(${skew}deg); width:${width - 140}px">${body}</div></div>`,
   );
   const jpeg = await page.locator('#sheet').screenshot({ type: 'jpeg', quality: 55 });
   await page.close();
@@ -85,14 +85,16 @@ function scannedDocument(pages) {
   for (const page of pages) {
     const pageNumber = objects.length + 1;
     kids.push(`${pageNumber} 0 R`);
-    const media = `/MediaBox [0 0 ${POINTS_WIDTH} ${POINTS_HEIGHT.toFixed(2)}]`;
+    const [pixelWidth, pixelHeight] = page.pixels ?? [WIDTH, HEIGHT];
+    const [pointsWidth, pointsHeight] = page.points ?? [POINTS_WIDTH, POINTS_HEIGHT];
+    const media = `/MediaBox [0 0 ${pointsWidth} ${pointsHeight.toFixed(2)}]`;
     if (page.blank) {
       objects.push(`<< /Type /Page /Parent 2 0 R ${media} >>`);
       continue;
     }
     const contentNumber = pageNumber + 1;
     const imageNumber = pageNumber + 2;
-    let draw = `q ${POINTS_WIDTH} 0 0 ${POINTS_HEIGHT.toFixed(2)} 0 0 cm /Im1 Do Q\n`;
+    let draw = `q ${pointsWidth} 0 0 ${pointsHeight.toFixed(2)} 0 0 cm /Im1 Do Q\n`;
     if (page.hiddenText) {
       draw += `BT 3 Tr /F1 12 Tf 30 400 Td (${page.hiddenText}) Tj ET\n`;
     }
@@ -119,7 +121,7 @@ function scannedDocument(pages) {
     objects.push(rawStream('', Buffer.from(draw, 'latin1')));
     objects.push(
       rawStream(
-        `/Type /XObject /Subtype /Image /Width ${WIDTH} /Height ${HEIGHT} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`,
+        `/Type /XObject /Subtype /Image /Width ${pixelWidth} /Height ${pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`,
         page.jpeg,
       ),
     );
@@ -212,6 +214,18 @@ try {
       { jpeg: await raster(browser, shapesBody) },
       { jpeg: await raster(browser, plainBody), hiddenText: 'STALE-HIDDEN-LAYER old recognition' },
       { jpeg: await raster(browser, plainBody), note: 'TYPED-NOTE-MARKER' },
+    ]),
+  );
+  // A scan stored at one pixel per point: a 3000 x 4000 point page box. At a fixed 200 dpi this would be
+  // an 8333 x 11111 pixel bitmap.
+  write(
+    'scanned-huge-page.pdf',
+    scannedDocument([
+      {
+        jpeg: await raster(browser, statementBody, { width: 3000, height: 4000 }),
+        pixels: [3000, 4000],
+        points: [3000, 4000],
+      },
     ]),
   );
 } finally {

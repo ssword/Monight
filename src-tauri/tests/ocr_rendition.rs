@@ -56,7 +56,7 @@ fn page(rendition: &Rendition, number: u32) -> &RenditionPage {
 }
 
 fn lines(page: &RenditionPage) -> Vec<&str> {
-    page.markdown.lines().collect()
+    page.markdown.lines().map(str::trim_end).collect()
 }
 
 #[test]
@@ -536,5 +536,69 @@ mod packaging {
         for forbidden in ["env::var", "current_dir", "PATH", "which"] {
             assert!(!production.contains(forbidden), "{forbidden}");
         }
+    }
+}
+
+fn huge_page() -> &'static Rendition {
+    static CELL: OnceLock<Rendition> = OnceLock::new();
+    converted(&CELL, "scanned-huge-page.pdf")
+}
+
+#[test]
+fn a_scan_with_a_huge_page_box_is_recognized_not_failed() {
+    // 3000 x 4000 points: a fixed 200 dpi would ask for an 8333 x 11111 pixel bitmap.
+    let page = page(huge_page(), 1);
+    assert_eq!(
+        page.status,
+        PageStatus::Converted,
+        "the page size alone must not fail a page"
+    );
+    assert_eq!(page.source, Some(PageSource::RecognizedText));
+    assert_amounts_stay_with_items(page);
+}
+
+#[test]
+fn every_line_but_the_last_ends_with_a_hard_break_so_viewers_keep_the_lines() {
+    let markdown = &page(statement(), 1).markdown;
+    let rows: Vec<&str> = markdown.split('\n').collect();
+    assert!(rows.len() > 5);
+    let (last, inside) = rows.split_last().unwrap();
+    assert!(
+        inside
+            .iter()
+            .all(|l| l.ends_with("  ") && !l.ends_with("   ")),
+        "{markdown:?}"
+    );
+    assert!(!last.ends_with(' '));
+}
+
+/// Renders with a CommonMark parser: the page stays one paragraph of separate lines, whatever the
+/// recognized text looked like.
+#[test]
+fn rendered_pages_keep_their_lines_and_gain_no_structure() {
+    use pulldown_cmark::{Event, Parser, Tag};
+    for (rendition, number) in [
+        (statement(), 1),
+        (statement(), 3),
+        (layouts(), 1),
+        (layouts(), 3),
+    ] {
+        let page = page(rendition, number);
+        let mut hard_breaks = 0;
+        let mut paragraphs = 0;
+        for event in Parser::new(&page.markdown) {
+            match event {
+                Event::SoftBreak => panic!("lines would run together:\n{}", page.markdown),
+                Event::HardBreak => hard_breaks += 1,
+                Event::Start(Tag::Paragraph) => paragraphs += 1,
+                Event::Start(tag) => panic!("structure appeared: {tag:?}\n{}", page.markdown),
+                Event::Html(_) | Event::InlineHtml(_) => {
+                    panic!("HTML appeared:\n{}", page.markdown)
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(paragraphs, 1, "{}", page.markdown);
+        assert_eq!(hard_breaks, page.markdown.matches('\n').count());
     }
 }
