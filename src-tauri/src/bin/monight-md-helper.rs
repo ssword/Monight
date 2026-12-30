@@ -163,16 +163,19 @@ fn convert(request: &Request, pdf: &[u8]) {
     let mut recognizer = ocr::Recognizer::default();
     for page in result.pages {
         let number = page.page + 1;
-        #[cfg(debug_assertions)]
-        if let Some(hook) = &request.test_hook {
-            test_hooks::at_page(hook, number);
-        }
         let recognize = match request.mode {
             Mode::TextLayer | Mode::Inspect => false,
             Mode::Auto => page.needs_ocr,
             Mode::RecognizeAll => true,
         };
         let rendition = if recognize {
+            // Named before the work, so a crash or a stall can be pinned to this page.
+            emit(&Event::Starting { page: number });
+            sandbox::page_started(&request.limits);
+            #[cfg(debug_assertions)]
+            if let Some(hook) = &request.test_hook {
+                test_hooks::at_page(hook, number);
+            }
             match recognizer.recognize(pdf, number, opened.page_sizes.get(&number).copied()) {
                 Ok(recognized) => RenditionPage {
                     forced: request.mode == Mode::RecognizeAll && !page.needs_ocr,
@@ -795,12 +798,39 @@ mod sandbox {
         let _ = limits;
     }
 
+    /// A page is about to be recognized. With a per-page CPU allowance, the CPU limit moves to what
+    /// the process has used plus that allowance, so a long Document is not ended by a limit that
+    /// meant to catch a runaway.
+    pub fn page_started(limits: &Limits) {
+        #[cfg(unix)]
+        if limits.per_page_cpu_seconds > 0 {
+            // SAFETY: getrusage fills the struct it is given.
+            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+            if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
+                let used = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) as u64 + 1;
+                let limit = libc::rlimit {
+                    rlim_cur: (used + limits.per_page_cpu_seconds) as libc::rlim_t,
+                    rlim_max: libc::RLIM_INFINITY,
+                };
+                // SAFETY: as above.
+                unsafe { libc::setrlimit(libc::RLIMIT_CPU as _, &limit) };
+            }
+        }
+        let _ = limits;
+    }
+
     #[cfg(unix)]
     fn unix(limits: &Limits) {
         fn set(resource: i64, value: u64) {
+            // The hard limit stays open so a page can raise the soft one (`page_started`).
+            let hard = if resource == libc::RLIMIT_CPU as i64 {
+                libc::RLIM_INFINITY
+            } else {
+                value as libc::rlim_t
+            };
             let limit = libc::rlimit {
                 rlim_cur: value as libc::rlim_t,
-                rlim_max: value as libc::rlim_t,
+                rlim_max: hard,
             };
             // SAFETY: setrlimit reads a fully initialised struct.
             unsafe { libc::setrlimit(resource as _, &limit) };
@@ -866,6 +896,11 @@ mod test_hooks {
             if let Some(wanted) = hook.strip_prefix("abortAtPage=") {
                 if wanted == "all" || wanted == page.to_string() {
                     std::process::abort();
+                }
+            }
+            if hook.strip_prefix("spinAtPage=") == Some(page.to_string().as_str()) {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
         }

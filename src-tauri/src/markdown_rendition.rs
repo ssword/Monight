@@ -662,6 +662,12 @@ impl Converter {
             base,
             on_page,
         } = run;
+        // The limits `run_once` will use: a converter that recognizes pages has its own profile.
+        let effective = if mode == Mode::Inspect {
+            limits
+        } else {
+            self.limits.unwrap_or(limits)
+        };
         let mut earlier: Vec<RenditionPage> = Vec::new();
         let mut pending: Option<Vec<u32>> = pages.map(<[u32]>::to_vec);
         let mut crashes = 0;
@@ -679,12 +685,18 @@ impl Converter {
                     on_page: &mut *on_page,
                 },
             )?;
-            let crashed = match &verdict {
+            // A crash, a limit, or a page that outran its own time, after the helper named the
+            // page it was working on, fails that page alone. Anything else fails the request.
+            let stopped = match &verdict {
                 Some(ConvertError::Crashed) => true,
+                // Only with a per-page allowance is the time a page's own.
+                Some(ConvertError::TimedOut) => {
+                    effective.per_page_seconds > 0 && collected.current.is_some()
+                }
                 Some(_) => false,
                 None => !collected.done && collected.refused.is_none(),
             };
-            if !crashed {
+            if !stopped {
                 if let Some(error) = verdict {
                     return Err(error);
                 }
@@ -692,21 +704,21 @@ impl Converter {
                 earlier.append(&mut collected.pages);
                 return Ok(collected.into_rendition(earlier));
             }
-            // The page the helper was working on is the first one it did not report. A first run
-            // that reported none stopped before any page, so the PDF itself is the problem.
-            let (Some(page_count), mut collected) = (collected.page_count, collected) else {
-                return Err(ConvertError::Crashed);
+            let failure = verdict.unwrap_or(ConvertError::Crashed);
+            let (Some(page_count), Some(culprit), mut collected) =
+                (collected.page_count, collected.current, collected)
+            else {
+                return Err(failure);
             };
             crashes += 1;
-            if crashes > MAX_CRASHES || (crashes == 1 && collected.pages.is_empty()) {
-                return Err(ConvertError::Crashed);
+            if crashes > MAX_CRASHES {
+                return Err(failure);
             }
             let order: Vec<u32> = pending
                 .clone()
                 .unwrap_or_else(|| (1..=page_count).collect());
-            let reported = collected.pages.len();
-            let Some(&culprit) = order.get(reported) else {
-                return Err(ConvertError::Crashed);
+            let Some(position) = order.iter().position(|page| *page == culprit) else {
+                return Err(failure);
             };
             earlier.append(&mut collected.pages);
             // Not passed to `on_page`: a page that failed this way is tried again next time.
@@ -718,7 +730,7 @@ impl Converter {
                 confidence: None,
                 forced: false,
             });
-            let rest = order[reported + 1..].to_vec();
+            let rest = order[position + 1..].to_vec();
             if rest.is_empty() {
                 return Ok(collected.into_rendition(earlier));
             }
@@ -864,14 +876,13 @@ impl Converter {
                 }
                 match incoming.recv_timeout(slice) {
                     Ok(event) => {
-                        if let Event::Document { page_count, .. } = &event {
-                            // Now the page count is known, the allowance grows with it.
-                            let pages = request
-                                .pages
-                                .as_ref()
-                                .map_or(u64::from(*page_count), |p| p.len() as u64);
+                        if limits.per_page_seconds > 0
+                            && matches!(event, Event::Starting { .. } | Event::Page(_))
+                        {
+                            // Each page has its own allowance, counted from when it was announced
+                            // (and again from when it arrived, for whatever comes next).
                             deadline =
-                                started + Duration::from_secs(limits.wall_seconds_for(pages));
+                                Instant::now() + Duration::from_secs(limits.per_page_seconds);
                         }
                         if let Event::Page(page) = &event {
                             // Kept before anything else, so a cancel right after loses nothing.
@@ -946,6 +957,8 @@ struct Collected {
     converter: String,
     ocr: Option<OcrIdentity>,
     pages: Vec<RenditionPage>,
+    /// The page the helper announced and has not yet delivered.
+    current: Option<u32>,
     fingerprints: Option<(Option<String>, Vec<PageFingerprint>)>,
     refused: Option<(Refusal, Option<String>)>,
     done: bool,
@@ -967,7 +980,13 @@ impl Collected {
                 self.converter = converter;
                 self.ocr = ocr;
             }
-            Event::Page(page) => self.pages.push(page),
+            Event::Starting { page } => self.current = Some(page),
+            Event::Page(page) => {
+                if self.current == Some(page.page) {
+                    self.current = None;
+                }
+                self.pages.push(page);
+            }
             Event::Fingerprints { document, pages } => self.fingerprints = Some((document, pages)),
             Event::Refused { reason, detail } => self.refused = Some((reason, detail)),
             Event::Done => self.done = true,
@@ -1217,9 +1236,13 @@ mod platform {
             }
             let guard = Guard(job);
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_PROCESS_TIME;
+            // With a per-page allowance the app's own per-page deadline is the CPU backstop: a
+            // fixed per-process figure would end a long Document.
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if limits.per_page_cpu_seconds == 0 {
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_TIME;
+            }
             info.BasicLimitInformation.PerProcessUserTimeLimit =
                 (limits.cpu_seconds as i64).saturating_mul(10_000_000);
             info.ProcessMemoryLimit = limits.memory_bytes as usize;

@@ -1443,3 +1443,48 @@ fn overhead_of_fingerprinting_and_storage_on_a_long_document() {
         size / 1024
     );
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_page_that_stops_the_helper_is_not_stored_and_the_next_request_still_succeeds() {
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-statement.pdf");
+    let crashing = recognizing(home.path()).with_helper_hook("abortAtPage=2");
+    let first = convert_ocr(&crashing, &scan, None);
+    let statuses = |r: &Rendition| r.pages.iter().map(|p| p.status).collect::<Vec<_>>();
+    assert_eq!(
+        statuses(&first),
+        [
+            PageStatus::Converted,
+            PageStatus::Failed,
+            PageStatus::Converted
+        ]
+    );
+    // The failed page is the only one missing now, so it is the first page the helper is asked
+    // for: it stops there again, and the request still succeeds with the others from the store.
+    let second = convert_ocr(&crashing, &scan, None);
+    assert_eq!(
+        statuses(&second),
+        [
+            PageStatus::Converted,
+            PageStatus::Failed,
+            PageStatus::Converted
+        ]
+    );
+    assert_eq!(second.stored_pages, 2);
+    // Without the fault the page converts and fills the gap.
+    let healed = convert_ocr(&recognizing(home.path()), &scan, None);
+    assert!(statuses(&healed)
+        .iter()
+        .all(|s| *s == PageStatus::Converted));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_scan_whose_first_page_stops_the_helper_still_exports_its_other_pages() {
+    let home = tempfile::tempdir().unwrap();
+    let crashing = recognizing(home.path()).with_helper_hook("abortAtPage=1");
+    let rendition = convert_ocr(&crashing, &fixture("ocr/scanned-statement.pdf"), None);
+    assert_eq!(rendition.pages[0].status, PageStatus::Failed);
+    assert_eq!(rendition.pages[2].status, PageStatus::Converted);
+}

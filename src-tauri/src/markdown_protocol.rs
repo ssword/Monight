@@ -25,11 +25,18 @@ pub struct Limits {
     pub cpu_seconds: u64,
     /// Wall-clock seconds before the app kills the helper. Enforced by the app.
     pub wall_seconds: u64,
-    /// Added to the wall-clock limit for every page the helper will convert, once it has
-    /// reported how many that is. Recognizing a page takes seconds, so the allowance has to
-    /// grow with the page count; text extraction needs none.
+    /// Wall-clock seconds each page may take, from the moment the helper announces it
+    /// (`Event::Starting`). A page that runs past it is stopped and comes back failed, and the
+    /// rest continue. With no allowance (0) `wall_seconds` is one limit for the whole run, as
+    /// for text extraction. With one, `wall_seconds` covers only opening the PDF and reading
+    /// its text, and each page gets its own allowance.
     #[serde(default)]
     pub per_page_seconds: u64,
+    /// CPU seconds each announced page may use. The helper raises its own CPU limit to what it
+    /// has used plus this as each page starts, so a long Document is never ended by the limit
+    /// meant for a runaway. 0 keeps `cpu_seconds` as the one limit for the whole process.
+    #[serde(default)]
+    pub per_page_cpu_seconds: u64,
 }
 
 impl Limits {
@@ -38,26 +45,28 @@ impl Limits {
         cpu_seconds: 120,
         wall_seconds: 180,
         per_page_seconds: 0,
+        per_page_cpu_seconds: 0,
     };
 
     /// Pages that may need OCR. Measured peak with the 2 million pixel render budget: 0.75 GB on
     /// a 14-page public book, 0.4 GB on 17 real scans, flat over 34 pages; 2.5 GiB leaves room for
     /// the second engine worker that machines with 8 or more cores start. A page of small print
     /// is read a second time at up to 3 million pixels, which peaked at 0.75 GB on A4 scans.
-    /// The engine's models and a rendered page take memory the text path never does. The CPU figure is a backstop for a runaway: the wall-clock limit,
-    /// which grows with the page count, is what normally ends a stuck conversion.
+    /// The engine's models and a rendered page take memory the text path never does.
+    ///
+    /// Time: a dense A4 scan took 25 s to read once and 46 s with the second reading, and a doubtful page
+    /// is read up to five times (the other three orientations and the closer look), so about 2 minutes
+    /// of engine time on the machine measured. A page gets 10 minutes, a margin of 5 for machines several
+    /// times slower; one that stalls is failed and the rest go on. Opening the PDF and reading its text
+    /// gets 5 minutes. CPU is limited the same way, per page, because the whole-process figure that
+    /// used to stand here (6 hours) would end an honest run of about a thousand dense pages.
     pub const OCR: Limits = Limits {
         memory_bytes: 2560 * 1024 * 1024,
-        cpu_seconds: 6 * 60 * 60,
-        wall_seconds: 120,
-        per_page_seconds: 60,
+        cpu_seconds: 30 * 60,
+        wall_seconds: 300,
+        per_page_seconds: 600,
+        per_page_cpu_seconds: 6000,
     };
-
-    /// Seconds the app waits in total when `pages` pages will be converted.
-    pub fn wall_seconds_for(&self, pages: u64) -> u64 {
-        self.wall_seconds
-            .saturating_add(self.per_page_seconds.saturating_mul(pages))
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -222,6 +231,11 @@ pub enum Event {
         /// The PDF is encrypted at all, with or without a password to open it.
         #[serde(default)]
         encrypted: bool,
+    },
+    /// The helper is about to recognize this page. A crash or a stall after this names the page;
+    /// before the first one there is nothing to blame but opening the PDF or reading its text.
+    Starting {
+        page: u32,
     },
     Page(RenditionPage),
     /// Answer to an inspect request with `fingerprint` set.
