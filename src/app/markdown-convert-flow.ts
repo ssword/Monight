@@ -27,6 +27,8 @@ export interface MarkdownConvertFlowOptions {
   readonly showPagesToCheck: (list: PagesToCheck) => void;
   /** Tells the command's state what the run found. */
   readonly record: (filePath: string, record: ConversionRecord) => void;
+  /** The converter crashed or ran too long on what was left. */
+  readonly recordStopped: (filePath: string) => void;
 }
 
 const KEPT = 'Finished pages are kept.';
@@ -58,6 +60,7 @@ export function createMarkdownConvertFlow({
   notify,
   showPagesToCheck,
   record,
+  recordStopped,
 }: MarkdownConvertFlowOptions): { start(): Promise<void> } {
   return {
     async start() {
@@ -85,6 +88,8 @@ export function createMarkdownConvertFlow({
       if (result.status === 'cancelled') {
         notify(`Conversion cancelled. ${KEPT}`, 'info');
       } else if (result.status === 'failed') {
+        const code = (result.error as Partial<MarkdownConversionError> | undefined)?.code;
+        if (code === 'crashed' || code === 'timedOut') recordStopped(target.filePath);
         notify(failure(result.error), 'error');
       } else if (result.value) {
         const { notConverted, lowConfidence } = result.value;

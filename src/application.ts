@@ -444,6 +444,7 @@ const convertToMarkdown = createMarkdownConvertFlow({
   notify: showToast,
   showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
   record: (filePath, result) => conversionStatus.record(filePath, result),
+  recordStopped: (filePath) => conversionStatus.recordStopped(filePath),
 });
 
 /** Whether that command has anything left to do for the active Document. */

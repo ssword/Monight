@@ -72,7 +72,10 @@ pub async fn clear_stored_text(app: AppHandle, window: tauri::WebviewWindow) -> 
     let store = markdown_store(&app)?;
     tauri::async_runtime::spawn_blocking(move || store.clear())
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // The reader may have remembered that pages were stored.
+    let _ = tauri::Emitter::emit_to(&app, "main", "stored-text-cleared", ());
+    Ok(())
 }
 
 /// Deletes stored text unused for 90 days, once after launch, without delaying anything.

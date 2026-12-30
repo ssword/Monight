@@ -942,6 +942,7 @@ mod tests {
                 "Text Selection",
                 "Show Magnifier",
                 "Add Bookmark",
+                "Convert All Pages to Markdown",
                 "Annotate",
                 "[section]"
             ]

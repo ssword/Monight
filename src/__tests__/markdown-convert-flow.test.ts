@@ -18,6 +18,7 @@ function setup() {
   const notices: [string, string][] = [];
   const checks: unknown[] = [];
   const records: unknown[] = [];
+  const stopped: string[] = [];
   const flow = createMarkdownConvertFlow({
     coordinator,
     activeDocument: () => ({ filePath: '/docs/report.pdf', title: 'report.pdf', pageCount: 12 }),
@@ -34,8 +35,9 @@ function setup() {
     notify: (message, kind) => notices.push([message, kind]),
     showPagesToCheck: (list) => checks.push(list),
     record: (filePath, result) => records.push([filePath, result]),
+    recordStopped: (filePath) => stopped.push(filePath),
   });
-  return { coordinator, flow, calls, notices, checks, records };
+  return { coordinator, flow, calls, notices, checks, records, stopped };
 }
 
 const outcome = (
@@ -130,6 +132,19 @@ describe('Convert All Pages to Markdown', () => {
     calls[0]?.reject(error);
     await running;
     expect(notices).toEqual([[message, 'error']]);
+  });
+
+  it.each([
+    'crashed',
+    'timedOut',
+    'unreadable',
+  ] as const)('notes a run that the converter could not get through: %s', async (code) => {
+    const { flow, calls, stopped } = setup();
+    const running = flow.start();
+    await settle();
+    calls[0]?.reject(new MarkdownConversionError(code, 'no'));
+    await running;
+    expect(stopped).toEqual(code === 'unreadable' ? [] : ['/docs/report.pdf']);
   });
 
   it('cannot run at the same time as an export', async () => {

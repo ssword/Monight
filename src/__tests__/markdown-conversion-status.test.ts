@@ -173,6 +173,17 @@ describe('whether there are pages left to convert', () => {
     expect(status.current()).toEqual({ status: 'remaining' });
   });
 
+  it('offers a retry after a run that crashed on what was left', async () => {
+    const { status, documents, show, settle, job } = setup();
+    show('/a.pdf');
+    await settle();
+    documents.set('/a.pdf', { version: '1:0', missing: [3] });
+    await job('/a.pdf');
+    status.recordStopped('/a.pdf');
+    await settle();
+    expect(status.current()).toEqual({ status: 'retry', pages: 1 });
+  });
+
   it('does not ask while a job is running', async () => {
     const { coordinator, asked, show, settle } = setup();
     coordinator.start({

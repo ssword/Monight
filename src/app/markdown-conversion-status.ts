@@ -47,6 +47,8 @@ export interface MarkdownConversionStatus {
   update(): void;
   /** What a finished job showed. */
   record(filePath: string, record: ConversionRecord): void;
+  /** A run on everything left crashed or ran too long, without saying on which pages. */
+  recordStopped(filePath: string): void;
   /** Stored text was cleared (the Settings window): no remembered answer holds. */
   storedTextCleared(): void;
   documentsChanged(openDocumentPaths: readonly string[]): void;
@@ -64,6 +66,8 @@ interface Entry {
   /** Bumped when the answer is invalidated, so a check already under way is discarded. */
   stamp: number;
   failed: Set<number>;
+  /** What the next check finds missing is what a run just failed on. */
+  stopped?: boolean;
 }
 
 export function createMarkdownConversionStatus({
@@ -120,6 +124,8 @@ export function createMarkdownConversionStatus({
     if (!closed && entry.stamp === stamp) {
       entry.version = document.version;
       entry.fresh = true;
+      if (entry.stopped && answer && 'missing' in answer) entry.failed = new Set(answer.missing);
+      delete entry.stopped;
       if (answer) entry.answer = answer;
       else delete entry.answer;
       onChange();
@@ -180,6 +186,10 @@ export function createMarkdownConversionStatus({
         for (const page of notConverted) entry.failed.add(page);
       }
       onChange();
+      update();
+    },
+    recordStopped(filePath) {
+      entryFor(filePath).stopped = true;
       update();
     },
     storedTextCleared() {
