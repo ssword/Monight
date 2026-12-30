@@ -366,6 +366,7 @@ pub fn run() {
             commands::check_markdown_source,
             commands::cancel_markdown_export,
             commands::markdown_missing_pages,
+            commands::markdown_recognize_all,
             commands::convert_markdown_pages,
             commands::convert_markdown_automatically,
             commands::pause_markdown_conversion,

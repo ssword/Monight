@@ -429,8 +429,7 @@ const exportAsMarkdown = createMarkdownExportFlow({
   coordinator: renditions,
   activeDocument: activeConvertible,
   query: (filePath) => readerActions?.query(filePath),
-  requestRange: ({ pageCount, fileName, signal }) =>
-    requestMarkdownExportRange({ pageCount, fileName, signal }),
+  requestRange: (request) => requestMarkdownExportRange(request),
   requestPassword: ({ fileName, reason, signal }) => requestPdfPassword(fileName, reason, signal),
   notify: showToast,
   showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),

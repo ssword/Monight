@@ -31,6 +31,7 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
     releaseDestination: vi.fn(async () => undefined),
     checkSource: vi.fn(async () => ({ pageCount: 2, passwordProtected: false })),
     missingPages: vi.fn(async () => ({ pageCount: 2, missingPages: [2] })),
+    recognizeAll: vi.fn(async () => false),
     convertPages: vi.fn(async () => ({
       pageCount: 2,
       convertedPages: 1,
@@ -77,6 +78,23 @@ async function openReader(converter: MarkdownConverter | undefined, documentRunt
 }
 
 describe('Document Query: Markdown Rendition', () => {
+  it('asks what the saved file remembers about recognizing every page, and passes on a new choice', async () => {
+    const converter = fakeConverter({
+      recognizeAll: vi.fn(async () => true),
+      chooseDestination: vi.fn(async () => ({ token: 'dest-1', fileName: 'report.md' })),
+    });
+    const reader = await openReader(converter, runtime('saved-file-token'));
+    const query = reader.query(DOCUMENT.filePath);
+
+    expect(await query?.rememberedRecognizeAll()).toBe(true);
+    expect(converter.recognizeAll).toHaveBeenCalledWith('saved-file-token');
+
+    await query?.exportMarkdown({ fileName: 'report.md', recognizeAll: false });
+    expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {
+      recognizeAll: false,
+    });
+  });
+
   it('returns each page with its number, status, Markdown, source and confidence, and changes no state', async () => {
     const converter = fakeConverter();
     const reader = await openReader(converter);

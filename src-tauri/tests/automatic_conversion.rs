@@ -274,3 +274,40 @@ fn a_document_is_fingerprinted_once_however_often_it_is_asked_about() {
         .unwrap();
     assert_eq!(again.pages, [1, 2]);
 }
+
+#[test]
+fn pages_failed_untried_after_too_many_crashes_count_as_the_run_crashing() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-orientations.pdf");
+    let crashing = converter(home.path())
+        .with_helper_hook("abortAtPage=2;abortAtPage=3;abortAtPage=4;abortAtPage=5");
+    let first = automatically(&crashing, &scan).unwrap();
+    assert_eq!(first.converted_pages, 1);
+
+    // The pages after the fourth crash were never tried; they are not tried unasked either.
+    let again = automatically(&converter(home.path()), &scan).unwrap();
+    assert_eq!((again.converted_pages, again.not_converted), (0, vec![]));
+}
+
+#[test]
+fn choosing_to_recognize_all_pages_ends_a_remembered_stop() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-orientations.pdf");
+    let crashing = || converter(home.path()).with_helper_hook("abortAtPage=all");
+    assert_eq!(
+        automatically(&crashing(), &scan).unwrap_err(),
+        ConvertError::Crashed
+    );
+    assert!(automatically(&crashing(), &scan).is_ok(), "left alone");
+
+    converter(home.path())
+        .choosing_recognize_all(Some(true))
+        .store_pages(&scan, Some(&[]), Limits::TEXT_LAYER, &control())
+        .unwrap();
+    assert_eq!(
+        automatically(&crashing(), &scan).unwrap_err(),
+        ConvertError::Crashed
+    );
+}

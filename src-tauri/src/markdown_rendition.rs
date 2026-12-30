@@ -8,7 +8,7 @@
 
 use crate::markdown_protocol::{
     wipe, Event, Limits, Mode, OcrIdentity, PageFingerprint, PageStatus, Refusal, Request,
-    LOW_CONFIDENCE, PROTOCOL_VERSION,
+    CONVERTER, LOW_CONFIDENCE, PROTOCOL_VERSION,
 };
 pub use crate::markdown_protocol::{PageSource, Password, RenditionPage};
 use crate::markdown_store::Fresh;
@@ -210,6 +210,9 @@ pub struct Rendition {
     /// renamed or annotated. `None` without a store, for a password-protected Document, or
     /// when its first page could not be fingerprinted.
     pub document: Option<String>,
+    /// The converter stopped so often that pages were failed without being tried.
+    #[serde(skip)]
+    pub gave_up: bool,
     /// Only a fingerprint request carries these.
     #[serde(skip)]
     pub fingerprints: Option<Vec<PageFingerprint>>,
@@ -330,13 +333,15 @@ fn digest(parts: &[&[u8]]) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The converter and recognition that found something, as one name.
-fn identity(converter: &str, ocr: Option<&OcrIdentity>) -> String {
+/// What a failure was found with, as one name: the converter, the recognition, and whether
+/// every page was to be recognized. A change to any of them is worth another try.
+fn identity(converter: &str, ocr: Option<&OcrIdentity>, recognize_all: bool) -> String {
     let (model, handling) = ocr.map_or(("", 0), |o| (o.model.as_str(), o.handling));
     digest(&[
         converter.as_bytes(),
         model.as_bytes(),
         &handling.to_le_bytes(),
+        &[u8::from(recognize_all)],
     ])
 }
 
@@ -358,6 +363,9 @@ pub struct Converter {
     helper: PathBuf,
     mode: Mode,
     store: Option<Store>,
+    /// What the reader just did with "Recognize all pages with OCR". `None`: nothing, so
+    /// what the Document has remembered applies.
+    choice: Option<bool>,
     /// Debug builds only: a hook sent with every request, to test refreshing stored pages.
     #[cfg(debug_assertions)]
     hook: Option<String>,
@@ -374,6 +382,7 @@ impl Converter {
             helper,
             mode: Mode::TextLayer,
             store: None,
+            choice: None,
             #[cfg(debug_assertions)]
             hook: None,
             limits: None,
@@ -390,6 +399,14 @@ impl Converter {
     /// Shares what is learnt about each file with other converters.
     pub fn sharing(mut self, cache: FingerprintCache) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// Carries the reader's answer to "Recognize all pages with OCR", given by confirming a
+    /// request. It is remembered for the Document, unless that needed a password. `None`
+    /// leaves what is remembered, which every request follows.
+    pub fn choosing_recognize_all(mut self, choice: Option<bool>) -> Self {
+        self.choice = choice;
         self
     }
 
@@ -481,6 +498,35 @@ impl Converter {
         self.run(pdf, Mode::Inspect, None, limits, None, control)
     }
 
+    /// Whether every page of this Document is to be recognized, as last chosen. Off for one
+    /// that needs a password: nothing is remembered of it.
+    pub fn remembered_recognize_all(
+        &self,
+        pdf: &[u8],
+        control: &Control<'_>,
+    ) -> Result<bool, ConvertError> {
+        let Some(store) = &self.store else {
+            return Ok(false);
+        };
+        match self.plan(store, pdf, Some(&[]), control) {
+            Ok(plan) => Ok(plan
+                .found
+                .document
+                .is_some_and(|document| store.recognize_all(&document))),
+            Err(ConvertError::PasswordRequired) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The mode for a Document whose pages are all to be recognized, or not.
+    fn mode_for(&self, recognize_all: bool) -> Mode {
+        if recognize_all && self.mode == Mode::Auto {
+            Mode::RecognizeAll
+        } else {
+            self.mode
+        }
+    }
+
     /// Converts the given 1-based pages (`None`: all) of a saved PDF.
     pub fn convert(
         &self,
@@ -502,7 +548,8 @@ impl Converter {
         control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
         let Some(store) = &self.store else {
-            return self.run(pdf, Mode::TextLayer, pages, limits, None, control);
+            let mode = self.mode_for(self.choice == Some(true));
+            return self.run(pdf, mode, pages, limits, None, control);
         };
         let plan = self.plan(store, pdf, pages, control)?;
         let Some(prints) = plan
@@ -510,11 +557,16 @@ impl Converter {
             .as_ref()
             .filter(|_| !plan.found.password_protected)
         else {
-            // Nothing is kept of a Document that needed a password.
-            return self.run(pdf, Mode::TextLayer, pages, limits, None, control);
+            // Nothing is kept of a Document that needed a password, the choice included.
+            let mode = self.mode_for(plan.recognize_all);
+            return self.run(pdf, mode, pages, limits, None, control);
         };
         let found = &plan.found;
         if let Some(document) = &found.document {
+            // Kept before the work, so that cancelling it keeps what the reader confirmed.
+            if let Some(choice) = self.choice {
+                let _ = store.set_recognize_all(document, choice);
+            }
             let mut contents: Vec<(u32, &str)> = prints
                 .values()
                 .filter_map(|p| Some((p.page, p.content.as_deref()?)))
@@ -531,8 +583,16 @@ impl Converter {
         }
         let mut converted = HashMap::new();
         let mut ocr = found.ocr.clone();
-        let converter = identity(&found.converter, found.ocr.as_ref());
-        if !plan.missing.is_empty() {
+        let converter = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
+        if plan.recognize_all && self.mode == Mode::TextLayer {
+            // Only Recognized Text will do, and this converter makes none. Reading the Text
+            // Layer instead would replace a page's recognized result.
+            converted = plan
+                .missing
+                .iter()
+                .map(|&number| (number, unconverted(number, PageStatus::NotConverted)))
+                .collect();
+        } else if !plan.missing.is_empty() {
             let mut keep = |page: &RenditionPage| {
                 if let Some(print) = prints.get(&page.page) {
                     if let Some(content) = &print.content {
@@ -554,7 +614,7 @@ impl Converter {
             };
             let run = self.run_with(
                 pdf,
-                Mode::TextLayer,
+                self.mode_for(plan.recognize_all),
                 Some(&plan.missing),
                 limits,
                 None,
@@ -565,8 +625,12 @@ impl Converter {
                     on_page: &mut keep,
                 },
             );
-            if let (Err(error), Some(document)) = (&run, &found.document) {
-                if gives_up(error) {
+            if let Some(document) = &found.document {
+                let failed = match &run {
+                    Ok(run) => run.gave_up,
+                    Err(error) => gives_up(error),
+                };
+                if failed {
                     store.note_gave_up(document, &converter, &content_of(prints));
                 }
             }
@@ -599,6 +663,7 @@ impl Converter {
             stored_pages,
             converted_pages,
             document: found.document.clone(),
+            gave_up: false,
             fingerprints: None,
         })
     }
@@ -641,11 +706,9 @@ impl Converter {
         let Some(store) = &self.store else {
             return Ok(nothing(0));
         };
-        // A PDF that cannot be opened has no Document identity, so the file stands for it,
-        // and only an update can change the converter.
-        let version = env!("CARGO_PKG_VERSION");
+        // A PDF that cannot be opened has no Document identity, so the file stands for it.
         let file = digest(&[b"file", pdf]);
-        if store.skips(&file, version, &file).everything {
+        if store.skips(&file, CONVERTER, &file).everything {
             return Ok(nothing(0));
         }
         let plan = match self.plan(store, pdf, None, control) {
@@ -654,7 +717,7 @@ impl Converter {
                 // Unopened, its protection is unknown: an encrypted file is never noted.
                 let encrypted = pdf.windows(8).any(|w| w == b"/Encrypt");
                 if gives_up(&error) && !encrypted {
-                    store.note_gave_up(&file, version, &file);
+                    store.note_gave_up(&file, CONVERTER, &file);
                 }
                 return Err(error);
             }
@@ -667,7 +730,7 @@ impl Converter {
         let (Some(document), Some(prints)) = (&found.document, &plan.prints) else {
             return Ok(nothing(found.page_count));
         };
-        let converter = identity(&found.converter, found.ocr.as_ref());
+        let converter = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
         let skips = store.skips(document, &converter, &content_of(prints));
         let pages: Vec<u32> = plan
             .missing
@@ -734,10 +797,19 @@ impl Converter {
             .map(|all| all.into_iter().map(|p| (p.page, p)).collect());
         let mut have = HashMap::new();
         let mut missing = Vec::new();
+        // The one place the Document's remembered choice is applied: everything that reads or
+        // fills its rendition plans here first.
+        let recognize_all = self.mode == Mode::RecognizeAll
+            || self.choice.unwrap_or_else(|| {
+                found
+                    .document
+                    .as_deref()
+                    .is_some_and(|document| store.recognize_all(document))
+            });
         let fresh = Fresh {
             converter: &found.converter,
             ocr: found.ocr.as_ref(),
-            recognize_all: self.mode == Mode::RecognizeAll,
+            recognize_all,
         };
         for &number in &wanted {
             let stored = match (&prints, found.password_protected) {
@@ -762,6 +834,7 @@ impl Converter {
             prints,
             have,
             missing,
+            recognize_all,
         })
     }
 
@@ -933,9 +1006,6 @@ impl Converter {
                 return Err(failure);
             };
             crashes += 1;
-            if crashes > MAX_CRASHES {
-                return Err(failure);
-            }
             let order: Vec<u32> = pending
                 .clone()
                 .unwrap_or_else(|| (1..=page_count).collect());
@@ -943,18 +1013,27 @@ impl Converter {
                 return Err(failure);
             };
             earlier.append(&mut collected.pages);
-            let failed = RenditionPage {
-                page: culprit,
-                status: PageStatus::Failed,
-                markdown: String::new(),
-                source: None,
-                confidence: None,
-                forced: false,
-            };
+            // No more runs: what is left is not tried, so the whole request stays bounded. With
+            // nothing converted there is no rendition to give, only the failure.
+            let given_up = crashes > MAX_CRASHES;
+            if given_up && base == 0 && earlier.iter().all(|p| p.status != PageStatus::Converted) {
+                return Err(failure);
+            }
+            let failed = unconverted(culprit, PageStatus::Failed);
             // Never stored as a result, only noted as having failed.
             on_page(&failed);
             earlier.push(failed);
             let rest = order[position + 1..].to_vec();
+            if given_up {
+                earlier.extend(
+                    rest.iter()
+                        .map(|&page| unconverted(page, PageStatus::Failed)),
+                );
+                // The pages left were not tried, so this counts as the run having crashed.
+                let mut rendition = collected.into_rendition(earlier);
+                rendition.gave_up = true;
+                return Ok(rendition);
+            }
             if rest.is_empty() {
                 return Ok(collected.into_rendition(earlier));
             }
@@ -1162,7 +1241,8 @@ fn gives_up(error: &ConvertError) -> bool {
     )
 }
 
-/// Helper runs that stop on a page and are started again for the pages after it.
+/// Helper runs that stop on a page and are started again for the pages after it. The page
+/// after that many is failed along with every page left.
 const MAX_CRASHES: u32 = 3;
 
 /// What one helper run is asked for beyond the request itself.
@@ -1183,6 +1263,20 @@ struct Plan {
     /// Stored pages that can be used as they are, by page number.
     have: HashMap<u32, RenditionPage>,
     missing: Vec<u32>,
+    /// Every page of the Document is to be recognized.
+    recognize_all: bool,
+}
+
+/// A page with nothing to show for it.
+fn unconverted(page: u32, status: PageStatus) -> RenditionPage {
+    RenditionPage {
+        page,
+        status,
+        markdown: String::new(),
+        source: None,
+        confidence: None,
+        forced: false,
+    }
 }
 
 fn wanted_pages(pages: Option<&[u32]>, page_count: u32) -> Vec<u32> {
@@ -1274,6 +1368,7 @@ impl Collected {
                 .count() as u32,
             pages,
             document: self.fingerprints.as_ref().and_then(|(d, _)| d.clone()),
+            gave_up: false,
             fingerprints: self.fingerprints.map(|(_, pages)| pages),
         }
     }

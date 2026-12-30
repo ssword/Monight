@@ -45,7 +45,8 @@ export interface AutomaticConversion {
 /** What the coordinator tells it about the reader's own work. */
 export interface AutomaticLane extends AutomaticConversion {
   readerJobStarted(): void;
-  readerJobEnded(): void;
+  /** The reader's work may have changed what is missing of its Document. */
+  readerJobEnded(documentPath: string): void;
   documentsChanged(openDocumentPaths: readonly string[]): void;
   /** Stops everything, as for quitting; resolves once the run has stopped. */
   stop(): Promise<void>;
@@ -147,7 +148,9 @@ export function createAutomaticConversion(): AutomaticLane {
       run?.stop.abort();
       disarm();
     },
-    readerJobEnded() {
+    readerJobEnded(documentPath) {
+      // What it was asked to do, such as recognizing every page, can leave pages to redo.
+      done.delete(documentPath);
       readerBusy = false;
       arm();
     },

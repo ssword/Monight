@@ -1364,6 +1364,41 @@ pub async fn markdown_missing_pages(
     .map_err(|e| ConvertError::Unavailable(e.to_string()))?
 }
 
+/// Whether the saved Document remembers that every page is to be recognized with OCR, to show
+/// in the export dialog. It takes as long as opening the Document and reading what its pages
+/// draw, so the dialog does not wait for it.
+#[command]
+pub async fn markdown_recognize_all(
+    window: tauri::WebviewWindow,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
+) -> Result<bool, crate::markdown_rendition::ConvertError> {
+    use crate::markdown_rendition::{Control, ConvertError};
+    static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    require_main_reader(&window).map_err(ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(ConvertError::Unavailable)?;
+    let cache = window
+        .state::<crate::markdown_rendition::FingerprintCache>()
+        .inner()
+        .clone();
+    let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Registered so that quitting stops its helper too.
+        let id = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let exports = app.state::<MarkdownExports>();
+        let running = exports.begin(&format!("choice-{id}"));
+        crate::markdown_rendition::Converter::beside_executable()?
+            .storing_in(store)
+            .sharing(cache)
+            .remembered_recognize_all(&source.bytes, &Control::new(running.token.clone()))
+    })
+    .await
+    .map_err(|e| ConvertError::Unavailable(e.to_string()))?
+}
+
 /// Converts and stores the saved Document's pages that aren't stored yet (`pages`: only among
 /// these), writing no file and returning no text. Stopped by `cancel_markdown_export` with
 /// `export_id`; finished pages are kept.
@@ -1596,6 +1631,7 @@ pub async fn export_markdown(
     pages: Option<Vec<u32>>,
     export_id: String,
     password: Option<String>,
+    recognize_all: Option<bool>,
     on_progress: tauri::ipc::Channel<MarkdownExportProgress>,
 ) -> Result<crate::markdown_rendition::ExportOutcome, crate::markdown_rendition::ConvertError> {
     use crate::markdown_rendition::{Control, ConvertError};
@@ -1624,6 +1660,7 @@ pub async fn export_markdown(
         crate::markdown_rendition::Converter::beside_executable()?
             .storing_in(store)
             .sharing(cache)
+            .choosing_recognize_all(recognize_all)
             .export_controlled(
                 &source.bytes,
                 pages.as_deref(),

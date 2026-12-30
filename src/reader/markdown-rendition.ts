@@ -32,6 +32,11 @@ export interface MarkdownRenditionOptions {
 }
 
 export interface MarkdownExportOptions extends MarkdownRenditionOptions {
+  /**
+   * What the reader just did with "Recognize all pages with OCR", remembered for the Document.
+   * Absent: they left it alone, and what it remembers applies.
+   */
+  readonly recognizeAll?: boolean;
   /** The Document's password, when it needs one. Sent to native code; never kept. */
   readonly password?: string;
   /** Aborting stops the conversion and leaves no file; a cancelled export rejects with code 'cancelled'. */
@@ -120,6 +125,8 @@ export interface MarkdownConverter {
    * stored.
    */
   missingPages(sourceToken: string): Promise<MarkdownMissingPages>;
+  /** Whether the Document remembers that every page is to be recognized. */
+  recognizeAll(sourceToken: string): Promise<boolean>;
   /**
    * Converts and stores what is missing of the first pages, unasked. Pages and Documents that
    * failed before are left alone. Rejects for a protected Document, and when stopped.

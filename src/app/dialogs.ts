@@ -153,20 +153,31 @@ export function requestPageNumber({
   });
 }
 
+/** The pages to export, and what the reader did with "Recognize all pages with OCR". */
+export type MarkdownExportChoice = Extract<PageRangeResult, { ok: true }> & {
+  /** Absent when the reader left it alone: what the Document remembers applies. */
+  readonly recognizeAll?: boolean;
+};
+
 /**
  * File ▸ Export as Markdown…: all pages or a page range of the Document. Resolves with the
  * pages to convert (`pages` null: every page), or null when dismissed. A range that does
  * not fit the Document is explained in the dialog and nothing is exported.
+ *
+ * The dialog does not wait for `recognizeAll`, the Document's remembered choice, which takes
+ * a while to find on a big Document. Until it arrives the box shows neither state.
  */
 export function requestMarkdownExportRange({
   pageCount,
   fileName,
+  recognizeAll,
   signal,
 }: {
   pageCount: number;
   fileName: string;
+  recognizeAll: Promise<boolean | null>;
   signal?: AbortSignal;
-}): Promise<Extract<PageRangeResult, { ok: true }> | null> {
+}): Promise<MarkdownExportChoice | null> {
   const dialog = requireDialog('markdown-export-dialog');
   const form = dialog.querySelector<HTMLFormElement>('form');
   const summary = dialog.querySelector<HTMLElement>('[data-markdown-export-summary]');
@@ -175,8 +186,9 @@ export function requestMarkdownExportRange({
   const ranged = dialog.querySelector<HTMLInputElement>('input[name="scope"][value="range"]');
   const input = dialog.querySelector<HTMLInputElement>('input[name="range"]');
   const error = dialog.querySelector<HTMLElement>('#markdown-export-error');
+  const recognize = dialog.querySelector<HTMLInputElement>('input[name="recognizeAll"]');
   const cancelButton = dialog.querySelector<HTMLButtonElement>('[data-dialog-cancel]');
-  if (!form || !all || !ranged || !input || !error || !cancelButton) {
+  if (!form || !all || !ranged || !input || !error || !recognize || !cancelButton) {
     throw new Error('Export as Markdown dialog is incomplete');
   }
 
@@ -208,16 +220,35 @@ export function requestMarkdownExportRange({
   input.addEventListener('input', handleInput);
   all.addEventListener('change', handleScope);
   ranged.addEventListener('change', handleScope);
+  recognize.checked = false;
+  recognize.indeterminate = true;
+  let chosen = false;
+  let closed = false;
+  const handleRecognize = () => {
+    chosen = true;
+    recognize.indeterminate = false;
+  };
+  recognize.addEventListener('change', handleRecognize);
+  void recognizeAll
+    .catch(() => null)
+    .then((remembered) => {
+      if (closed || chosen) return;
+      // Nothing is remembered of a Document that needs a password, so the option is off.
+      recognize.checked = remembered ?? false;
+      recognize.indeterminate = false;
+    });
+  const choice = (range: Extract<PageRangeResult, { ok: true }>): MarkdownExportChoice =>
+    chosen ? { ...range, recognizeAll: recognize.checked } : range;
 
-  return requestDialogValue<Extract<PageRangeResult, { ok: true }> | null>({
+  return requestDialogValue<MarkdownExportChoice | null>({
     dialog,
     form,
     cancelButton,
     cancelValue: null,
     submitValue: () => {
-      if (all.checked) return { ok: true, pages: null, count: pageCount };
+      if (all.checked) return choice({ ok: true, pages: null, count: pageCount });
       const parsed = parsePageRange(input.value, pageCount);
-      if (parsed.ok) return parsed;
+      if (parsed.ok) return choice(parsed);
       error.textContent = parsed.message;
       error.hidden = false;
       input.setAttribute('aria-invalid', 'true');
@@ -227,6 +258,8 @@ export function requestMarkdownExportRange({
     focusTarget: all,
     ...(signal ? { signal } : {}),
   }).finally(() => {
+    closed = true;
+    recognize.removeEventListener('change', handleRecognize);
     input.removeEventListener('focus', chooseRange);
     input.removeEventListener('input', handleInput);
     all.removeEventListener('change', handleScope);

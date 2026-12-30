@@ -188,6 +188,17 @@ describe('automatic conversion', () => {
     expect(started()).toEqual(['/a.pdf', '/a.pdf']);
   });
 
+  it('looks again after the reader has worked on a Document, whose choices may have changed', async () => {
+    const { coordinator, show, wait, started, run } = setup();
+    show('/b.pdf');
+    await wait();
+    await run().finish();
+    const job = readerJob(coordinator);
+    await job.finish();
+    await wait();
+    expect(started()).toEqual(['/b.pdf', '/b.pdf']);
+  });
+
   it('is invisible: no activity, nothing published, and the reader cannot cancel it', async () => {
     const { coordinator, show, wait, run } = setup();
     const published: RenditionActivity[] = [];

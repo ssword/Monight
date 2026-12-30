@@ -56,7 +56,7 @@ struct Entry {
     content: String,
     /// The orientation the page was read at. Only Recognized Text has one.
     rotation: Option<u16>,
-    /// The form field values the Markdown holds. Only a Text Layer page has them.
+    /// The form field values the Markdown holds.
     #[serde(default)]
     form: Option<String>,
     converter: String,
@@ -164,6 +164,7 @@ impl Store {
                 }
                 PageSource::RecognizedText => {
                     entry.ocr.as_ref() == fresh.ocr && fresh.ocr.is_some()
+                        && entry.form.as_deref() == form
                         // Recognized because every page was, though its Text Layer was usable:
                         // the automatic choice converts it again.
                         && (fresh.recognize_all || !entry.forced)
@@ -223,11 +224,7 @@ impl Store {
         let entry = Entry {
             content: content.to_owned(),
             rotation: kind,
-            form: if recognized {
-                None
-            } else {
-                form.map(str::to_owned)
-            },
+            form: form.map(str::to_owned),
             converter: converter.to_owned(),
             ocr: if recognized { ocr.cloned() } else { None },
             source,

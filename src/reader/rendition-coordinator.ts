@@ -132,7 +132,7 @@ export function createRenditionCoordinator(): RenditionCoordinator {
       })();
       entry.settled = result.then(() => {
         if (current === entry) current = null;
-        automatic.readerJobEnded();
+        automatic.readerJobEnded(job.documentPath);
         publish();
       });
       publish();

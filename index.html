@@ -246,6 +246,13 @@
                     <p id="markdown-export-hint" class="dialog-hint">Use page numbers, like 3, 5-8 or 1-3, 9.</p>
                     <p id="markdown-export-error" class="dialog-error" role="alert" hidden></p>
                 </fieldset>
+                <div class="dialog-option">
+                    <label class="dialog-choice">
+                        <input type="checkbox" name="recognizeAll" aria-describedby="markdown-export-recognize-hint" />
+                        <span>Recognize all pages with OCR</span>
+                    </label>
+                    <p id="markdown-export-recognize-hint" class="dialog-hint">For text that comes out wrong or garbled. Slower.</p>
+                </div>
                 <div class="dialog-actions">
                     <button type="button" class="dialog-secondary" data-dialog-cancel>Cancel</button>
                     <button type="submit" class="dialog-primary">Export…</button>

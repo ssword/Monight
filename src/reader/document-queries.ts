@@ -101,6 +101,11 @@ export interface DocumentQuery {
   /** The pages not converted and stored yet; null when there is nothing to ask about. */
   missingMarkdownPages(options?: DocumentQueryOptions): Promise<MarkdownMissingPages | null>;
   /**
+   * Whether the Document remembers that every page is to be recognized with OCR. Null when
+   * there is nothing to convert from.
+   */
+  rememberedRecognizeAll(options?: DocumentQueryOptions): Promise<boolean | null>;
+  /**
    * Converts and stores what remains of the saved Document, writing no file and returning no
    * text. Null when there is nothing to convert from; rejects with a MarkdownConversionError,
    * with code 'cancelled' when `signal` aborts.
@@ -247,6 +252,12 @@ export function createDocumentQuery({
       if (!isCurrent() || !markdownConverter || !sourceToken) return;
       await markdownConverter.convertAutomatically(sourceToken, request);
     },
+    async rememberedRecognizeAll(options = {}) {
+      const sourceToken = runtime.saveSource;
+      if (cancelled(options) || !markdownConverter || !sourceToken) return null;
+      const remembered = await markdownConverter.recognizeAll(sourceToken);
+      return cancelled(options) ? null : remembered;
+    },
     async convertMarkdown(options = {}) {
       const sourceToken = runtime.saveSource;
       if (cancelled(options) || !markdownConverter || !sourceToken) return null;
@@ -319,6 +330,7 @@ export function createDocumentQuery({
           ...(options.signal ? { signal: options.signal } : {}),
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
           ...(password ? { password } : {}),
+          ...(options.recognizeAll === undefined ? {} : { recognizeAll: options.recognizeAll }),
         });
         return {
           passwordProtected: outcome.passwordProtected,

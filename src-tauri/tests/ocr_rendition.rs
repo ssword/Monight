@@ -859,6 +859,31 @@ mod stopped_pages {
     }
 
     #[test]
+    fn past_a_few_crashing_pages_the_rest_come_back_failed_and_the_document_still_exports() {
+        let pdf = fixture("scanned-orientations.pdf");
+        let hook = "abortAtPage=2;abortAtPage=3;abortAtPage=4;abortAtPage=5";
+        let started = std::sync::atomic::AtomicU32::new(0);
+        let control = Control::new(CancelToken::default()).on_progress(|done| {
+            started.store(done, std::sync::atomic::Ordering::SeqCst);
+        });
+        let rendition = recognizing()
+            .convert_with_test_hook_controlled(&pdf, Limits::OCR, hook, &control)
+            .unwrap();
+        let count = rendition.page_count as usize;
+        assert!(
+            count > 5,
+            "the fixture has pages past the last crashing one"
+        );
+        let mut expected = vec![PageStatus::Failed; count];
+        expected[0] = PageStatus::Converted;
+        assert_eq!(statuses(&rendition), expected);
+        assert_eq!(
+            rendition.not_converted_pages(),
+            (2..=count as u32).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn a_crash_before_any_page_is_announced_still_fails_the_request() {
         let error = with_hook("abort", &fixture("scanned-statement.pdf")).unwrap_err();
         assert_eq!(error, ConvertError::Crashed);

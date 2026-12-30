@@ -7,6 +7,7 @@ interface ExportCall {
   options: {
     fileName: string;
     pages?: readonly number[];
+    recognizeAll?: boolean;
     signal?: AbortSignal;
     onProgress?: (done: number) => void;
   };
@@ -17,18 +18,24 @@ interface ExportCall {
 function setup({
   range = { ok: true as const, pages: null, count: 12 } as unknown,
   honourAbort = true,
+  remembered = false as boolean | null,
 } = {}) {
   const coordinator = createRenditionCoordinator();
   const exportCalls: ExportCall[] = [];
   const notices: [string, string][] = [];
   const checks: unknown[] = [];
   const requestRange = vi.fn(
-    async (_request: { passwordProtected: false; pageCount: number; signal: AbortSignal }) => range,
+    async (_request: {
+      pageCount: number;
+      signal: AbortSignal;
+      recognizeAll: Promise<boolean | null>;
+    }) => range,
   );
   const flow = createMarkdownExportFlow({
     coordinator,
     activeDocument: () => ({ filePath: '/docs/report.pdf', title: 'report.pdf', pageCount: 12 }),
     query: () => ({
+      rememberedRecognizeAll: async () => remembered,
       exportMarkdown: (options: ExportCall['options']) =>
         new Promise<MarkdownExportOutcome | null>((resolve, reject) => {
           if (honourAbort) {
@@ -295,5 +302,28 @@ describe('Export as Markdown flow', () => {
     exportCalls[0]?.reject(new MarkdownConversionError('crashed', 'The converter stopped.'));
     await running;
     expect(checks).toEqual([]);
+  });
+
+  it('asks the dialog with the Document’s remembered choice and exports what the reader chose', async () => {
+    const { flow, exportCalls, requestRange } = setup({
+      range: { ok: true, pages: null, count: 12, recognizeAll: true },
+      remembered: false,
+    });
+    const running = flow.start();
+    await settle();
+    const request = requestRange.mock.calls[0]?.[0];
+    expect(await request?.recognizeAll).toBe(false);
+    expect(exportCalls[0]?.options.recognizeAll).toBe(true);
+    exportCalls[0]?.reject(new Error('stop'));
+    await running;
+  });
+
+  it('says nothing about the option when the reader left it alone', async () => {
+    const { flow, exportCalls } = setup();
+    const running = flow.start();
+    await settle();
+    expect(exportCalls[0]?.options).not.toHaveProperty('recognizeAll');
+    exportCalls[0]?.reject(new Error('stop'));
+    await running;
   });
 });

@@ -15,15 +15,14 @@ mod page_fingerprint;
 #[allow(dead_code)]
 #[path = "../markdown_protocol.rs"]
 mod protocol;
+#[path = "../scanned_page.rs"]
+mod scanned_page;
 
 use protocol::{
     wipe, Event, Mode, OcrIdentity, PageFingerprint, PageSource, PageStatus, Refusal,
-    RenditionPage, Request, PROTOCOL_VERSION,
+    RenditionPage, Request, CONVERTER, PROTOCOL_VERSION,
 };
 use std::io::{BufRead, Read, Write};
-
-/// Pinned in Cargo.toml; a test keeps the two in step.
-const CONVERTER: &str = "pdf-inspector 1.27.2";
 
 /// Extraction runs on a thread with an explicit stack: the Windows main thread has 1 MiB.
 const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
@@ -113,6 +112,7 @@ fn convert(request: &Request, pdf: &[u8]) {
         // Inspecting never converts, so it never makes the decrypted copy.
         request.mode != Mode::Inspect,
         request.mode == Mode::Inspect && request.fingerprint,
+        (request.mode != Mode::Inspect).then_some(request.pages.as_deref()),
     );
     let opened = match opened {
         Ok(opened) => opened,
@@ -159,13 +159,17 @@ fn convert(request: &Request, pdf: &[u8]) {
         });
         return;
     };
+    // What the form fields add to each page that has filled-in ones.
+    let fields = field_markdown(opened.fields_only.as_ref());
     // The engine loads when the first page that needs it comes up, never before.
     let mut recognizer = ocr::Recognizer::default();
     for page in result.pages {
         let number = page.page + 1;
+        // A scan that looks like a text page only because of what was typed into its fields.
+        let needs_ocr = page.needs_ocr || opened.scans.contains(&number);
         let recognize = match request.mode {
             Mode::TextLayer | Mode::Inspect => false,
-            Mode::Auto => page.needs_ocr,
+            Mode::Auto => needs_ocr,
             Mode::RecognizeAll => true,
         };
         let rendition = if recognize {
@@ -178,7 +182,9 @@ fn convert(request: &Request, pdf: &[u8]) {
             }
             match recognizer.recognize(pdf, number, opened.page_sizes.get(&number).copied()) {
                 Ok(recognized) => RenditionPage {
-                    forced: request.mode == Mode::RecognizeAll && !page.needs_ocr,
+                    forced: request.mode == Mode::RecognizeAll && !needs_ocr,
+                    // Pages are rendered without their form fields.
+                    markdown: with_fields(recognized.markdown, fields.get(&number)),
                     ..recognized
                 },
                 Err(ocr::Failure::Unavailable(detail)) => {
@@ -198,7 +204,7 @@ fn convert(request: &Request, pdf: &[u8]) {
                 },
             }
         } else {
-            text_layer_page(page)
+            text_layer_page(pdf_inspector::PageMarkdown { needs_ocr, ..page })
         };
         emit(&Event::Page(rendition));
     }
@@ -228,6 +234,32 @@ fn text_layer_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
     }
 }
 
+/// The Markdown of each page's filled-in form fields, as pdf-inspector writes it on a text
+/// page: it reads a copy of the Document whose pages draw nothing but their fields.
+fn field_markdown(
+    fields_only: Option<&(Vec<u8>, Vec<u32>)>,
+) -> std::collections::HashMap<u32, String> {
+    fields_only
+        .and_then(|(copy, pages)| pdf_inspector::extract_pages_markdown_mem(copy, Some(pages)).ok())
+        .map(|found| {
+            found
+                .pages
+                .into_iter()
+                .map(|page| (page.page + 1, page.markdown.trim().to_string()))
+                .filter(|(_, markdown)| !markdown.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn with_fields(recognized: String, fields: Option<&String>) -> String {
+    match fields {
+        Some(fields) if recognized.is_empty() => fields.clone(),
+        Some(fields) => format!("{recognized}\n\n{fields}"),
+        None => recognized,
+    }
+}
+
 struct Opened {
     page_count: u32,
     password_protected: bool,
@@ -236,6 +268,11 @@ struct Opened {
     page_sizes: std::collections::BTreeMap<u32, (f64, f64)>,
     /// The PDF without encryption, when it needed a password. Never written anywhere.
     plaintext: Option<Vec<u8>>,
+    /// Pages with filled-in fields that are pictures with no text of their own.
+    scans: std::collections::BTreeSet<u32>,
+    /// A copy whose pages with filled-in fields draw nothing else, and those pages counted
+    /// from 0.
+    fields_only: Option<(Vec<u8>, Vec<u32>)>,
     /// The Document's identity and each page's fingerprint, when asked for.
     fingerprints: Option<(Option<String>, Vec<PageFingerprint>)>,
 }
@@ -247,6 +284,8 @@ fn inspect(
     password: Option<&str>,
     decrypt: bool,
     fingerprint: bool,
+    // The pages about to be converted (`Some(None)`: all), when any are.
+    converting: Option<Option<&[u32]>>,
 ) -> Result<Opened, Refusal> {
     use lopdf_helper::{Document, Error, Permissions};
     // Owner-only protection opens with the empty user password, like a reader would.
@@ -303,14 +342,68 @@ fn inspect(
     } else {
         None
     };
+    let (scans, fields_only) = converting
+        .map(|wanted| filled_pages(&document, wanted, &page_sizes))
+        .unwrap_or_default();
     Ok(Opened {
         page_count,
         password_protected,
         encrypted,
         page_sizes,
         plaintext,
+        scans,
+        fields_only,
         fingerprints,
     })
+}
+
+/// Of the pages being converted, those with filled-in fields: which are scans, and the copy
+/// to read their field values from.
+#[allow(clippy::type_complexity)]
+fn filled_pages(
+    document: &lopdf_helper::Document,
+    wanted: Option<&[u32]>,
+    page_sizes: &std::collections::BTreeMap<u32, (f64, f64)>,
+) -> (std::collections::BTreeSet<u32>, Option<(Vec<u8>, Vec<u32>)>) {
+    let pages = document.get_pages();
+    let mut filled: Vec<u32> = page_fingerprint::form_values(document, &pages)
+        .unwrap_or_default()
+        .into_keys()
+        .filter(|page| wanted.is_none_or(|wanted| wanted.contains(page)))
+        .collect();
+    filled.sort_unstable();
+    if filled.is_empty() {
+        return Default::default();
+    }
+    let scans = filled
+        .iter()
+        .copied()
+        .filter(|number| {
+            let (Some(page), Some((width, height))) = (pages.get(number), page_sizes.get(number))
+            else {
+                return false;
+            };
+            scanned_page::is_picture_without_text(document, *page, width * height)
+        })
+        .collect();
+    let mut copy = document.clone();
+    copy.trailer.remove(b"Encrypt");
+    copy.encryption_state = None;
+    // Every page, so that reading the copy costs little however long the Document is.
+    for page in pages.values() {
+        if let Ok(page) = copy.get_dictionary_mut(*page) {
+            page.remove(b"Contents");
+            // A scan's picture left in the resources would have the page routed to OCR,
+            // and the values with it blanked.
+            page.set("Resources", lopdf_helper::Dictionary::new());
+        }
+    }
+    let mut bytes = Vec::new();
+    let fields_only = copy
+        .save_to(&mut bytes)
+        .is_ok()
+        .then(|| (bytes, filled.iter().map(|page| page - 1).collect()));
+    (scans, fields_only)
 }
 
 /// A page's width and height in points: its CropBox, else its MediaBox, either of them

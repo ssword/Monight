@@ -153,6 +153,11 @@
   accent-color: var(--accent-color, #ffd48c);
 }
 
+.dialog-option {
+  display: grid;
+  gap: 4px;
+}
+
 .dialog-hint,
 .dialog-error {
   margin: 0;
