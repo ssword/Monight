@@ -155,6 +155,8 @@ export interface ReaderCommandStateInput {
   readonly magnifierVisible: boolean;
   /** Whether the active Document has selected text. */
   readonly textSelected: boolean;
+  /** Whether Markdown conversion work (an export) is running: only one runs at a time. */
+  readonly renditionBusy?: boolean;
   /**
    * The effective keybinds; each command's menu item shows its shortcut as
    * its accelerator. Absent: accelerators are left as they are.
@@ -282,7 +284,7 @@ const staticCommands = [
     // signed and read-only Documents export. Copy-restricted ones explain why when run.
     id: 'file.export-markdown',
     run: (context) => context.markdownExport?.start(),
-    state: whenDocument,
+    state: (input) => ({ enabled: hasDocument(input) && !input.renditionBusy }),
   },
   historyCommand('edit.undo', 'undo'),
   historyCommand('edit.redo', 'redo'),
