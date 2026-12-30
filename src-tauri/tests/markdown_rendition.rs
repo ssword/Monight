@@ -437,3 +437,13 @@ mod destinations {
         }
     }
 }
+
+#[test]
+fn the_dev_command_builds_the_helper_because_cargo_run_builds_only_the_main_binary() {
+    let package =
+        std::fs::read_to_string(format!("{}/../package.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let package: serde_json::Value = serde_json::from_str(&package).unwrap();
+    let dev = package["scripts"]["tauri:dev"].as_str().unwrap();
+    assert!(dev.contains("--bin monight-md-helper"), "{dev}");
+    assert!(dev.trim_end().ends_with("tauri dev"), "{dev}");
+}

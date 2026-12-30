@@ -14,10 +14,10 @@ use protocol::{
 };
 use std::io::{BufRead, Read, Write};
 
-/// Extraction runs on a thread with an explicit stack: the Windows main thread has 1 MiB.
 /// Pinned in Cargo.toml; a test keeps the two in step.
 const CONVERTER: &str = "pdf-inspector 1.27.2";
 
+/// Extraction runs on a thread with an explicit stack: the Windows main thread has 1 MiB.
 const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 fn main() {

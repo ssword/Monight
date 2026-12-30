@@ -76,6 +76,12 @@ npm install
 npm run tauri:dev
 ```
 
+`tauri:dev` first builds `monight-md-helper`, the converter process that Export as Markdown
+runs next to the app. `cargo run` builds only the main binary, so if you start the app another
+way (for example `cargo run` inside `src-tauri`), run
+`cargo build --manifest-path src-tauri/Cargo.toml --bin monight-md-helper` first and again after
+changing the helper.
+
 ### Build
 ```bash
 npm run tauri:build
