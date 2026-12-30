@@ -5,11 +5,23 @@ publish = false
 description = "Monight (墨页) - A modern PDF reader"
 authors = ["Monight Team"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.88"
+default-run = "monight"
 
 [lib]
 name = "monight_lib"
 crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "monight"
+path = "src/main.rs"
+
+# The converter helper: a separate process that parses the hostile PDF, so a crash or
+# memory exhaustion cannot take Monight and its unsaved edits down (ADR 0007). It must
+# not depend on tauri; it is bundled next to the app executable.
+[[bin]]
+name = "monight-md-helper"
+path = "src/bin/monight-md-helper.rs"
 
 [[test]]
 name = "macos_pdf_print"
@@ -32,6 +44,10 @@ same-file = "1"
 lopdf = { version = "0.42.0", default-features = false }
 sha2 = "0.10"
 percent-encoding = "2"
+# Pinned exactly: updating it is how conversion flaws get fixed (ADR 0007).
+pdf-inspector = { version = "=1.27.2", default-features = false }
+# The version pdf-inspector itself uses, so the helper can read the copy permission.
+lopdf-helper = { package = "lopdf", version = "=0.45.0", default-features = false }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "~2.3.0"
@@ -53,7 +69,7 @@ objc2-pdf-kit = { version = "0.3", default-features = false, features = ["PDFSel
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_Debug"] }
 
 [profile.release]
 panic = "abort"
@@ -65,4 +81,7 @@ strip = true
 # SHA-256 names every source Document for Recovery Drafts. Optimized for size, it takes
 # 1.7 times as long to hash a large PDF.
 [profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.pdf-inspector]
 opt-level = 3

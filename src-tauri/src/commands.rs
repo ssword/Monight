@@ -24,7 +24,7 @@ fn require_main_reader(window: &tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
         Ok(())
     } else {
-        Err("Only the main reader can access Recovery Drafts".into())
+        Err("Only the main reader can use this command".into())
     }
 }
 
@@ -978,4 +978,143 @@ pub fn prepare_pdf_save(
     require_main_reader(&window)?;
     let (_, bytes) = crate::byte_command::parse::<serde::de::IgnoredAny>(&request)?;
     crate::pdf_save::prepare_save(&bytes).map(tauri::ipc::Response::new)
+}
+
+/// Destinations the reader picked for Markdown exports, each good for one export.
+#[derive(Default)]
+pub struct MarkdownDestinations {
+    chosen: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+impl MarkdownDestinations {
+    fn authorize(&self, path: PathBuf) -> Result<String, String> {
+        let token = format!(
+            "markdown-{}",
+            self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.chosen
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(token.clone(), path);
+        Ok(token)
+    }
+
+    fn take(&self, token: &str) -> Result<PathBuf, String> {
+        self.chosen
+            .lock()
+            .map_err(|e| e.to_string())?
+            .remove(token)
+            .ok_or_else(|| "That Markdown destination is no longer authorized".to_string())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownDestination {
+    token: String,
+    file_name: String,
+}
+
+#[command]
+pub async fn choose_markdown_destination(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    destinations: State<'_, MarkdownDestinations>,
+    file_name: String,
+) -> Result<Option<MarkdownDestination>, String> {
+    require_main_reader(&window)?;
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("Markdown", &["md"])
+            .set_file_name(file_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(file) = selected else {
+        return Ok(None);
+    };
+    let mut path = file.into_path().map_err(|e| e.to_string())?;
+    if path
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("md"))
+    {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".md");
+        path = PathBuf::from(name);
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Some(MarkdownDestination {
+        token: destinations.authorize(path)?,
+        file_name,
+    }))
+}
+
+#[command]
+pub fn release_markdown_destination(
+    window: tauri::WebviewWindow,
+    destinations: State<'_, MarkdownDestinations>,
+    token: String,
+) -> Result<(), String> {
+    require_main_reader(&window)?;
+    destinations.take(&token).map(|_| ())
+}
+
+/// A Document's Markdown Rendition, converted from the saved file the source token names,
+/// so unsaved edits and rotations have no effect. Changes nothing.
+#[command]
+pub async fn markdown_rendition(
+    window: tauri::WebviewWindow,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
+    pages: Option<Vec<u32>>,
+) -> Result<crate::markdown_rendition::Rendition, crate::markdown_rendition::ConvertError> {
+    require_main_reader(&window).map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::markdown_rendition::Converter::beside_executable()?.convert(
+            &source.bytes,
+            pages.as_deref(),
+            crate::markdown_protocol::Limits::TEXT_LAYER,
+        )
+    })
+    .await
+    .map_err(|e| crate::markdown_rendition::ConvertError::Unavailable(e.to_string()))?
+}
+
+/// Converts the saved Document and writes the `.md` file the destination token names.
+#[command]
+pub async fn export_markdown(
+    window: tauri::WebviewWindow,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    destinations: State<'_, MarkdownDestinations>,
+    source_token: String,
+    destination_token: String,
+    pages: Option<Vec<u32>>,
+) -> Result<crate::markdown_rendition::ExportOutcome, crate::markdown_rendition::ConvertError> {
+    use crate::markdown_rendition::ConvertError;
+    require_main_reader(&window).map_err(ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(ConvertError::Unavailable)?;
+    let destination = destinations
+        .take(&destination_token)
+        .map_err(ConvertError::Unavailable)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::markdown_rendition::Converter::beside_executable()?.export(
+            &source.bytes,
+            pages.as_deref(),
+            crate::markdown_protocol::Limits::TEXT_LAYER,
+            &destination,
+        )
+    })
+    .await
+    .map_err(|e| ConvertError::Unavailable(e.to_string()))?
 }

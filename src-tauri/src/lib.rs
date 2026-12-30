@@ -14,6 +14,8 @@ mod commands;
 mod document_intake;
 #[cfg(test)]
 mod external_reader_contract;
+pub mod markdown_protocol;
+pub mod markdown_rendition;
 mod menu;
 #[cfg(target_os = "macos")]
 mod pdf_print;
@@ -325,6 +327,7 @@ pub fn run() {
         .manage(document_intake::DocumentIntake::default())
         .manage(pdf_save::PdfSave::default())
         .manage(recovery_drafts::RecoveryDrafts::default())
+        .manage(commands::MarkdownDestinations::default())
         .invoke_handler(tauri::generate_handler![
             commands::inspect_recovery_draft,
             commands::read_recovery_draft,
@@ -350,6 +353,10 @@ pub fn run() {
             menu::set_menu_item_states,
             menu::set_menu_submenu_items,
             commands::print_pdf,
+            commands::choose_markdown_destination,
+            commands::release_markdown_destination,
+            commands::markdown_rendition,
+            commands::export_markdown,
             commands::fit_main_window_for_pdf,
             commands::set_window_chrome,
             commands::actual_size_zoom,

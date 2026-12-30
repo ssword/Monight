@@ -7,6 +7,20 @@ use tauri::{
 // Import for opening URLs in browser
 use tauri_plugin_opener::OpenerExt;
 
+/// A Reader Command (`file.` prefix): disabled until the WebView reports state, and
+/// without an accelerator until the reader assigns one in Settings.
+const EXPORT_MARKDOWN_ID: &str = "file.export-markdown";
+
+fn export_markdown_item(app: &AppHandle) -> Result<MenuItem<Wry>, tauri::Error> {
+    MenuItem::with_id(
+        app,
+        EXPORT_MARKDOWN_ID,
+        "Export as Markdown\u{2026}",
+        false,
+        None::<&str>,
+    )
+}
+
 #[cfg(target_os = "macos")]
 fn build_file_menu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
     Submenu::with_items(
@@ -24,6 +38,7 @@ fn build_file_menu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
                 Some("CmdOrCtrl+Shift+S"),
             )?,
             &MenuItem::with_id(app, "print", "Print", true, Some("CmdOrCtrl+P"))?,
+            &export_markdown_item(app)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(app, Some("Close"))?,
         ],
@@ -51,6 +66,7 @@ fn build_file_menu_with_settings(
                 Some("CmdOrCtrl+Shift+S"),
             )?,
             &MenuItem::with_id(app, "print", "Print", true, Some("CmdOrCtrl+P"))?,
+            &export_markdown_item(app)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(
                 app,
@@ -243,7 +259,7 @@ const TOOLS_MENU: &[ReaderMenuEntry] = &[
 const READER_MENUS: [&[ReaderMenuEntry]; 4] = [EDIT_MENU, VIEW_MENU, GO_MENU, TOOLS_MENU];
 
 /// Reader Commands (GLOSSARY.md) are forwarded to the WebView, which owns reader state.
-const READER_COMMAND_PREFIXES: [&str; 5] = ["edit.", "view.", "go.", "tools.", "window."];
+const READER_COMMAND_PREFIXES: [&str; 6] = ["file.", "edit.", "view.", "go.", "tools.", "window."];
 
 fn reader_command(event_id: &str) -> Option<&str> {
     READER_COMMAND_PREFIXES
@@ -1020,6 +1036,19 @@ mod tests {
         );
         assert_eq!(reader_command("print"), None);
         assert_eq!(reader_command("close_tab"), None);
+    }
+
+    #[test]
+    fn export_as_markdown_is_a_reader_command_that_starts_disabled_without_a_shortcut() {
+        assert_eq!(
+            reader_command(EXPORT_MARKDOWN_ID),
+            Some("file.export-markdown")
+        );
+        assert!(!initially_enabled(EXPORT_MARKDOWN_ID));
+        // The three older File items keep their own menu events.
+        for id in ["open", "save", "save-as", "print"] {
+            assert_eq!(reader_command(id), None);
+        }
     }
 
     #[test]

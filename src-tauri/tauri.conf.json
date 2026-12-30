@@ -52,6 +52,7 @@
         "mimeType": "application/pdf"
       }
     ],
+    "resources": ["licenses/*"],
     "targets": ["deb", "rpm", "appimage", "dmg", "nsis", "msi"]
   }
 }

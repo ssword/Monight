@@ -5,6 +5,13 @@ import type {
   DocumentContentMetadata,
   ResolvedDocumentLinkTarget,
 } from './document-content';
+import {
+  EMPTY_MARKDOWN_RENDITION,
+  type MarkdownConverter,
+  type MarkdownExportOutcome,
+  type MarkdownRendition,
+  type MarkdownRenditionOptions,
+} from './markdown-rendition';
 import type { NativePdfEditing } from './native-pdf-editing';
 
 export interface DocumentThumbnailOptions {
@@ -67,6 +74,25 @@ export interface DocumentQuery {
     options?: DocumentThumbnailOptions & DocumentQueryOptions,
   ): Promise<HTMLCanvasElement>;
   annotations(options?: DocumentQueryOptions): Promise<readonly DocumentAnnotationSnapshot[]>;
+  /**
+   * The Document's Markdown Rendition, converted from its saved file, so unsaved edits and
+   * page rotations have no effect. Empty when the query is no longer current or the
+   * Document has no saved file to convert; rejects with a MarkdownConversionError when
+   * conversion fails.
+   */
+  markdownRendition(
+    options?: MarkdownRenditionOptions & DocumentQueryOptions,
+  ): Promise<MarkdownRendition>;
+  /**
+   * Asks where to save, then writes the saved Document's Markdown Rendition there. A
+   * Document-scoped effect like printing: it never changes settled state or the PDF.
+   * Null when the reader cancels the save dialog or the query is no longer current (a
+   * destination chosen just before that is released); rejects with a MarkdownConversionError
+   * when conversion or the write fails.
+   */
+  exportMarkdown(
+    options: MarkdownRenditionOptions & DocumentQueryOptions & { readonly fileName: string },
+  ): Promise<MarkdownExportOutcome | null>;
 }
 
 interface CreateDocumentQueryOptions {
@@ -74,6 +100,7 @@ interface CreateDocumentQueryOptions {
   readonly generation: number;
   readonly runtime: DocumentRuntime;
   readonly isCurrent: () => boolean;
+  readonly markdownConverter?: MarkdownConverter;
 }
 
 const cloneOutline = (items: readonly PdfOutlineItem[]): PdfOutlineItem[] =>
@@ -95,6 +122,7 @@ export function createDocumentQuery({
   generation,
   runtime,
   isCurrent,
+  markdownConverter,
 }: CreateDocumentQueryOptions): DocumentQuery {
   const cancelled = (options?: DocumentQueryOptions): boolean =>
     !isCurrent() || Boolean(options?.isCancelled?.());
@@ -153,6 +181,32 @@ export function createDocumentQuery({
         ...annotation,
         readingPosition: { ...annotation.readingPosition },
       }));
+    },
+    async markdownRendition(options = {}) {
+      const sourceToken = runtime.saveSource;
+      if (cancelled(options) || !markdownConverter || !sourceToken) return EMPTY_MARKDOWN_RENDITION;
+      const rendition = await markdownConverter.rendition(sourceToken, options);
+      if (cancelled(options)) return EMPTY_MARKDOWN_RENDITION;
+      return {
+        pageCount: rendition.pageCount,
+        pages: rendition.pages.map((page) => ({ ...page })),
+      };
+    },
+    async exportMarkdown(options) {
+      const sourceToken = runtime.saveSource;
+      if (cancelled(options) || !markdownConverter || !sourceToken) return null;
+      const destination = await markdownConverter.chooseDestination(options.fileName);
+      if (!destination) return null;
+      if (cancelled(options)) {
+        await markdownConverter.releaseDestination(destination.token);
+        return null;
+      }
+      const outcome = await markdownConverter.exportMarkdown(
+        sourceToken,
+        destination.token,
+        options,
+      );
+      return { pageCount: outcome.pageCount, notConverted: [...outcome.notConverted] };
     },
   };
 }

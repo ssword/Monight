@@ -106,6 +106,7 @@ interface AppInfo {
 }
 
 export interface ApplicationModules {
+  markdownConverter?: import('./reader/markdown-rendition').MarkdownConverter;
   pdfSaveAdapter?: import('./reader/native-pdf-editing').NativePdfSaveAdapter;
   recoveryDraftAdapter?: import('./reader/recovery-drafts').RecoveryDraftAdapter;
   browserPrintAdapter: typeof import('./app/browser-print-adapter').browserPrintAdapter;
@@ -392,6 +393,25 @@ const getActivePresentation = () => documentWorkspace?.activePresentation() ?? n
 const goToPage = async (page: number, options?: ReaderActionOptions): Promise<void> => {
   const outcome = await dispatchReaderActionOutcome({ type: 'goToPage', page }, options);
   if (outcome?.status === 'failure') throw outcome.error;
+};
+
+/** File ▸ Export as Markdown…: saves the active Document's saved text as a `.md` file. */
+const exportActiveDocumentAsMarkdown = async (): Promise<void> => {
+  const title = activeSessionDocument(readerActions?.snapshot())?.title;
+  const query = readerActions?.query();
+  if (!query || !title) return;
+  try {
+    const outcome = await query.exportMarkdown({ fileName: `${title.replace(/\.pdf$/i, '')}.md` });
+    if (!outcome) return;
+    showToast(
+      outcome.notConverted.length > 0
+        ? `Exported ${outcome.pageCount} pages as Markdown. ${outcome.notConverted.length} could not be converted.`
+        : `Exported ${outcome.pageCount} pages as Markdown.`,
+      'info',
+    );
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'The export failed.', 'error');
+  }
 };
 
 const dispatchReaderAction = async (action: ReaderAction): Promise<void> => {
@@ -867,6 +887,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       },
       externalLinkAdapter: modules.externalLinkAdapter,
       printAdapter: modules.browserPrintAdapter,
+      markdownConverter: modules.markdownConverter,
       pdfSaveAdapter: modules.pdfSaveAdapter,
       recoveryDraftAdapter: modules.recoveryDraftAdapter,
       chooseUnsavedDocument: requestUnsavedDocument,
@@ -1068,6 +1089,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         },
       },
       magnifier,
+      markdownExport: modules.markdownConverter ? { start: exportActiveDocumentAsMarkdown } : null,
       find: {
         open: () => readerSidebar?.focusSearch(),
         step: (direction) => readerSidebar?.stepSearch(direction),

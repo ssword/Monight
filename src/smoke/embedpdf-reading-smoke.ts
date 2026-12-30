@@ -105,6 +105,7 @@ async function run() {
     selectedAnnotation: () => null,
     bookmarks: null,
     magnifier: null,
+    markdownExport: null,
     find: null,
   };
   registerKeybindActions({
