@@ -180,7 +180,7 @@ impl Converter {
         pdf: &[u8],
         pages: Option<&[u32]>,
         limits: Limits,
-        destination: &Path,
+        destination: &Destination,
     ) -> Result<ExportOutcome, ConvertError> {
         let rendition = self.convert(pdf, pages, limits)?;
         write_atomic(destination, rendition.markdown_file().as_bytes())?;
@@ -357,22 +357,126 @@ impl Collected {
     }
 }
 
-/// Writes next to the destination and renames over it, so a failure leaves no partial
-/// file and an existing file is replaced all at once or not at all.
-fn write_atomic(destination: &Path, bytes: &[u8]) -> Result<(), ConvertError> {
+/// Where an export will be written, decided from the path the save dialog returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Destination {
+    path: PathBuf,
+    replaces: bool,
+}
+
+impl Destination {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// True when the reader confirmed replacing this exact existing file.
+    pub fn replaces(&self) -> bool {
+        self.replaces
+    }
+}
+
+/// Turns the dialog's answer into a destination.
+///
+/// The dialog confirms replacing only the exact path it returns. A name typed without `.md`
+/// gets the extension added afterwards, so if that name is already taken the reader never
+/// agreed to replace it and the export is refused. A symbolic link the reader chose
+/// resolves to its target, as Save As does for PDFs.
+pub fn markdown_destination(chosen: &Path) -> Result<Destination, String> {
+    let name = chosen
+        .file_name()
+        .ok_or("Choose a file name for the Markdown export")?
+        .to_owned();
+    let confirmed = chosen
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    let mut candidate = chosen.to_path_buf();
+    if !confirmed {
+        let mut named = name.clone();
+        named.push(".md");
+        candidate.set_file_name(named);
+    }
+    let shown = candidate
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match candidate.symlink_metadata() {
+        Ok(_) if !confirmed => Err(format!(
+            "{shown} already exists. Choose a different name, or type the .md extension yourself to replace it."
+        )),
+        Ok(_) => {
+            let resolved = candidate.canonicalize().map_err(|e| e.to_string())?;
+            if !resolved.metadata().map_err(|e| e.to_string())?.is_file() {
+                return Err(format!("{shown} is not a file that can be replaced."));
+            }
+            Ok(Destination {
+                path: resolved,
+                replaces: true,
+            })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = candidate
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            Ok(Destination {
+                path: parent.join(candidate.file_name().unwrap_or_default()),
+                replaces: false,
+            })
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Stages beside the destination, then publishes. A failure leaves no partial file. A new
+/// file is published without clobbering, so one that appeared since the dialog is never
+/// lost; a file the reader confirmed replacing is swapped whole and keeps its permissions.
+fn write_atomic(destination: &Destination, bytes: &[u8]) -> Result<(), ConvertError> {
     let fail = |e: &dyn std::fmt::Display| ConvertError::Write(e.to_string());
-    let parent = destination
+    let path = destination.path();
+    let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut staged = tempfile::Builder::new()
-        .prefix(".monight-export-")
-        .tempfile_in(parent)
-        .map_err(|e| fail(&e))?;
+    let existing = if destination.replaces() {
+        match path.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+                return Err(fail(&"the destination is no longer a regular file"));
+            }
+            Ok(meta) if meta.permissions().readonly() => {
+                return Err(fail(&"the file is read-only"));
+            }
+            Ok(meta) => Some(meta.permissions()),
+            // Gone since the dialog: create it, never replace something else.
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".monight-export-");
+    // A new file gets what any new file would get: the staged file's default is 0600.
+    #[cfg(unix)]
+    if existing.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut staged = builder.tempfile_in(parent).map_err(|e| fail(&e))?;
     staged.write_all(bytes).map_err(|e| fail(&e))?;
+    if let Some(permissions) = existing.clone() {
+        staged
+            .as_file()
+            .set_permissions(permissions)
+            .map_err(|e| fail(&e))?;
+    }
     staged.as_file().sync_all().map_err(|e| fail(&e))?;
     // On error the staged file is removed when `staged` drops.
-    staged.persist(destination).map_err(|e| fail(&e.error))?;
+    if existing.is_some() {
+        staged.persist(path).map_err(|e| fail(&e.error))?;
+    } else {
+        staged.persist_noclobber(path).map_err(|e| fail(&e.error))?;
+    }
     #[cfg(unix)]
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();

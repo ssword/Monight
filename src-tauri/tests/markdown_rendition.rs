@@ -1,10 +1,16 @@
 //! Markdown Rendition module, tested through its public interface with the real helper.
 
 use monight_lib::markdown_protocol::{Limits, PageSource, PageStatus};
-use monight_lib::markdown_rendition::{ConvertError, Converter, Rendition};
+use monight_lib::markdown_rendition::{
+    markdown_destination, ConvertError, Converter, Destination, Rendition,
+};
 
 fn converter() -> Converter {
     Converter::new(env!("CARGO_BIN_EXE_monight-md-helper").into())
+}
+
+fn chosen(path: &std::path::Path) -> Destination {
+    markdown_destination(path).expect("destination")
 }
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -100,7 +106,7 @@ fn the_exported_file_marks_every_page_and_is_utf8() {
             &fixture("markdown/mixed-report.pdf"),
             None,
             Limits::TEXT_LAYER,
-            &destination,
+            &chosen(&destination),
         )
         .unwrap();
     assert_eq!(outcome.page_count, 4);
@@ -129,7 +135,7 @@ fn a_pdf_that_prohibits_copying_is_refused_and_a_file_it_would_replace_is_untouc
             &fixture("protected-documents/permission-restricted.pdf"),
             None,
             Limits::TEXT_LAYER,
-            &destination,
+            &chosen(&destination),
         )
         .unwrap_err();
     assert_eq!(error, ConvertError::CopyProhibited);
@@ -171,15 +177,17 @@ fn something_that_is_not_a_pdf_is_unreadable() {
 #[test]
 fn a_failed_write_leaves_nothing_behind_and_the_destination_alone() {
     let folder = tempfile::tempdir().unwrap();
-    // A directory cannot be replaced by a file, so the final step fails after conversion.
+    // The name is free when chosen and taken by a directory before the write: the final
+    // step fails after conversion and nothing is lost.
     let destination = folder.path().join("taken.md");
+    let target = chosen(&destination);
     std::fs::create_dir(&destination).unwrap();
     let error = converter()
         .export(
             &fixture("markdown/mixed-report.pdf"),
             None,
             Limits::TEXT_LAYER,
-            &destination,
+            &target,
         )
         .unwrap_err();
     assert_eq!(error.code(), "writeFailed");
@@ -286,4 +294,146 @@ fn every_installer_carries_the_helper_and_the_licence_notice() {
     assert!(
         manifest_file("licenses/THIRD-PARTY-LICENSES.txt").contains("Copyright (c) 2026 Firecrawl")
     );
+}
+
+mod destinations {
+    use super::*;
+
+    fn export_to(destination: &Destination) -> Result<(), ConvertError> {
+        converter()
+            .export(
+                &fixture("markdown/mixed-report.pdf"),
+                None,
+                Limits::TEXT_LAYER,
+                destination,
+            )
+            .map(|_| ())
+    }
+
+    #[test]
+    fn a_name_without_md_gets_it_added() {
+        let folder = tempfile::tempdir().unwrap();
+        let destination = markdown_destination(&folder.path().join("report")).unwrap();
+        assert!(destination.path().ends_with("report.md"));
+        assert!(!destination.replaces());
+    }
+
+    #[test]
+    fn a_name_the_reader_confirmed_replacing_may_be_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("report.md");
+        std::fs::write(&path, "old").unwrap();
+        let destination = markdown_destination(&path).unwrap();
+        assert!(destination.replaces());
+        export_to(&destination).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("<!-- Page 1 -->"));
+    }
+
+    #[test]
+    fn adding_md_to_a_name_never_selects_a_file_the_reader_did_not_confirm() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("report.md"), "precious").unwrap();
+        let error = markdown_destination(&folder.path().join("report")).unwrap_err();
+        assert!(error.contains("report.md already exists"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("report.md")).unwrap(),
+            "precious"
+        );
+    }
+
+    #[test]
+    fn a_file_that_appears_after_the_dialog_is_not_overwritten() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("report.md");
+        let destination = markdown_destination(&path).unwrap();
+        std::fs::write(&path, "arrived later").unwrap();
+        let error = export_to(&destination).unwrap_err();
+        assert_eq!(error.code(), "writeFailed");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "arrived later");
+        assert_eq!(
+            std::fs::read_dir(folder.path()).unwrap().count(),
+            1,
+            "no staged file left"
+        );
+    }
+
+    #[test]
+    fn a_directory_cannot_be_chosen() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("taken.md")).unwrap();
+        assert!(markdown_destination(&folder.path().join("taken.md")).is_err());
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn mode(path: &std::path::Path) -> u32 {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+        }
+
+        #[test]
+        fn a_new_export_gets_the_permissions_any_new_file_would() {
+            let folder = tempfile::tempdir().unwrap();
+            let ordinary = folder.path().join("ordinary");
+            std::fs::File::create(&ordinary).unwrap();
+            let path = folder.path().join("report.md");
+            export_to(&markdown_destination(&path).unwrap()).unwrap();
+            assert_eq!(mode(&path), mode(&ordinary));
+        }
+
+        #[test]
+        fn a_replaced_file_keeps_its_permissions() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("report.md");
+            std::fs::write(&path, "old").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            export_to(&markdown_destination(&path).unwrap()).unwrap();
+            assert_eq!(mode(&path), 0o640);
+        }
+
+        #[test]
+        fn a_read_only_file_is_not_replaced() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("report.md");
+            std::fs::write(&path, "old").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+            let error = export_to(&markdown_destination(&path).unwrap()).unwrap_err();
+            assert_eq!(error.code(), "writeFailed");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        }
+
+        #[test]
+        fn a_symbolic_link_chosen_as_destination_updates_its_target_and_stays_a_link() {
+            let folder = tempfile::tempdir().unwrap();
+            let target = folder.path().join("real.md");
+            let link = folder.path().join("link.md");
+            std::fs::write(&target, "old").unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let destination = markdown_destination(&link).unwrap();
+            export_to(&destination).unwrap();
+            assert!(std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert!(std::fs::read_to_string(&target)
+                .unwrap()
+                .contains("<!-- Page 1 -->"));
+        }
+
+        #[test]
+        fn a_name_that_turns_into_a_symbolic_link_after_the_dialog_is_not_followed() {
+            let folder = tempfile::tempdir().unwrap();
+            let victim = folder.path().join("victim.txt");
+            std::fs::write(&victim, "keep").unwrap();
+            let path = folder.path().join("report.md");
+            let destination = markdown_destination(&path).unwrap();
+            std::os::unix::fs::symlink(&victim, &path).unwrap();
+            assert!(export_to(&destination).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        }
+    }
 }

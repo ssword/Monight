@@ -983,12 +983,13 @@ pub fn prepare_pdf_save(
 /// Destinations the reader picked for Markdown exports, each good for one export.
 #[derive(Default)]
 pub struct MarkdownDestinations {
-    chosen: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
+    chosen:
+        std::sync::Mutex<std::collections::HashMap<String, crate::markdown_rendition::Destination>>,
     next: std::sync::atomic::AtomicU64,
 }
 
 impl MarkdownDestinations {
-    fn authorize(&self, path: PathBuf) -> Result<String, String> {
+    fn authorize(&self, path: crate::markdown_rendition::Destination) -> Result<String, String> {
         let token = format!(
             "markdown-{}",
             self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1000,7 +1001,7 @@ impl MarkdownDestinations {
         Ok(token)
     }
 
-    fn take(&self, token: &str) -> Result<PathBuf, String> {
+    fn take(&self, token: &str) -> Result<crate::markdown_rendition::Destination, String> {
         self.chosen
             .lock()
             .map_err(|e| e.to_string())?
@@ -1036,21 +1037,15 @@ pub async fn choose_markdown_destination(
     let Some(file) = selected else {
         return Ok(None);
     };
-    let mut path = file.into_path().map_err(|e| e.to_string())?;
-    if path
-        .extension()
-        .is_none_or(|ext| !ext.eq_ignore_ascii_case("md"))
-    {
-        let mut name = path.as_os_str().to_owned();
-        name.push(".md");
-        path = PathBuf::from(name);
-    }
-    let file_name = path
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    let destination = crate::markdown_rendition::markdown_destination(&path)?;
+    let file_name = destination
+        .path()
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     Ok(Some(MarkdownDestination {
-        token: destinations.authorize(path)?,
+        token: destinations.authorize(destination)?,
         file_name,
     }))
 }
