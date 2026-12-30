@@ -21,7 +21,9 @@ function setup({
   const coordinator = createRenditionCoordinator();
   const exportCalls: ExportCall[] = [];
   const notices: [string, string][] = [];
-  const requestRange = vi.fn(async (_request: { passwordProtected: false, pageCount: number; signal: AbortSignal }) => range);
+  const requestRange = vi.fn(
+    async (_request: { passwordProtected: false; pageCount: number; signal: AbortSignal }) => range,
+  );
   const flow = createMarkdownExportFlow({
     coordinator,
     activeDocument: () => ({ filePath: '/docs/report.pdf', title: 'report.pdf', pageCount: 12 }),

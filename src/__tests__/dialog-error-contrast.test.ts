@@ -40,7 +40,11 @@ describe('error text in dialogs', () => {
   });
 
   it('keeps the error outline visible against the dialog (3:1)', () => {
-    expect(contrast(colour('--error-line', 'light'), colour('--brand-paper', 'dark'))).toBeGreaterThanOrEqual(3);
-    expect(contrast(colour('--error-line', 'dark'), colour('--brand-blue', 'dark'))).toBeGreaterThanOrEqual(3);
+    expect(
+      contrast(colour('--error-line', 'light'), colour('--brand-paper', 'dark')),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrast(colour('--error-line', 'dark'), colour('--brand-blue', 'dark')),
+    ).toBeGreaterThanOrEqual(3);
   });
 });

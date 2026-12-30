@@ -220,7 +220,10 @@ export function createDocumentQuery({
             break;
           } catch (error) {
             const code = error instanceof MarkdownConversionError ? error.code : null;
-            if (!options.requestPassword || (code !== 'passwordRequired' && code !== 'incorrectPassword')) {
+            if (
+              !options.requestPassword ||
+              (code !== 'passwordRequired' && code !== 'incorrectPassword')
+            ) {
               throw error;
             }
             password = undefined;
