@@ -39,7 +39,7 @@ impl Limits {
     /// path never does. The CPU figure is a backstop for a runaway: the wall-clock limit,
     /// which grows with the page count, is what normally ends a stuck conversion.
     pub const OCR: Limits = Limits {
-        memory_bytes: 3 * 1024 * 1024 * 1024,
+        memory_bytes: 4 * 1024 * 1024 * 1024,
         cpu_seconds: 6 * 60 * 60,
         wall_seconds: 120,
         per_page_seconds: 60,

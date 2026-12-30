@@ -48,16 +48,27 @@ pub fn page_markdown(spans: &[Span]) -> String {
 /// The page's lines in reading order, as plain text.
 pub fn build_lines(spans: &[Span]) -> Vec<String> {
     let skew = measure_skew(spans);
-    let items: Vec<Item> = spans
+    let (sideways, items): (Vec<Item>, Vec<Item>) = spans
         .iter()
         .filter(|span| !span.text.trim().is_empty())
         .map(|span| upright(span, skew))
-        .collect();
+        .partition(is_sideways);
     let ordered = match split_columns(&items) {
         Some(ordered) => ordered,
         None => rows(items.iter().collect()),
     };
-    ordered.iter().map(|row| join_row(row)).collect()
+    let mut lines: Vec<String> = ordered.iter().map(|row| join_row(row)).collect();
+    // Text running up or down a margin (a running title, a sideways page number) is no part of
+    // any row: it follows the page, each on a line of its own.
+    let mut sideways = sideways;
+    sideways.sort_by(|a, b| a.left.total_cmp(&b.left).then(a.top.total_cmp(&b.top)));
+    lines.extend(sideways.into_iter().map(|item| item.text));
+    lines
+}
+
+/// A box much taller than wide holding more than one character: text turned a quarter.
+fn is_sideways(item: &Item) -> bool {
+    item.text.chars().count() >= 2 && item.height() > 1.5 * item.width()
 }
 
 fn angle_of(span: &Span) -> Option<(f32, f32)> {
@@ -366,6 +377,18 @@ mod tests {
                 "{degrees} degrees"
             );
         }
+    }
+
+    #[test]
+    fn text_running_up_a_margin_does_not_join_a_row() {
+        let upright = |text: &str, x: f32, y: f32| tilted(text, x, y, 300.0, 0.0);
+        let mut spans = vec![upright("Left", 50.0, 100.0), upright("Right", 400.0, 100.0)];
+        // A running title turned a quarter: 30 wide, 200 tall, level with the row.
+        spans.push(Span {
+            text: "AUDITOR".into(),
+            corners: [(900.0, 20.0), (930.0, 20.0), (930.0, 220.0), (900.0, 220.0)],
+        });
+        assert_eq!(build_lines(&spans), vec!["Left Right", "AUDITOR"]);
     }
 
     #[test]
