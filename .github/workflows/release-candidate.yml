@@ -55,6 +55,9 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
         run: npm run tauri build -- ${{ matrix.build_args }}
 
+      - name: Check that the packaged converter can recognize a scan
+        run: node scripts/check-packaged-converter.mjs ${{ matrix.platform }}
+
       - name: Stage bundles and write manifest
         id: metadata
         shell: bash

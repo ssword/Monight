@@ -28,6 +28,7 @@ describe('release-candidate packaging workflow', () => {
     expect(workflow).toContain('--bundles deb,rpm,appimage');
     expect(workflow).toContain('APPLE_SIGNING_IDENTITY: "-"');
     expect(workflow).toContain('node scripts/prepare-release-candidate.mjs');
+    expect(workflow).toContain('node scripts/check-packaged-converter.mjs');
     expect(workflow).toContain(
       ['name: $', '{{ matrix.platform }}-$', '{{ steps.metadata.outputs.short_sha }}'].join(''),
     );

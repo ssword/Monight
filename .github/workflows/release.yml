@@ -93,6 +93,9 @@ jobs:
           uploadUpdaterJson: false
           args: ${{ matrix.build_args }}
 
+      - name: Check that the packaged converter can recognize a scan
+        run: node scripts/check-packaged-converter.mjs ${{ matrix.platform }}
+
   publish-release:
     name: Publish release
     needs: [create-release, package]
