@@ -10,13 +10,15 @@ mod ocr_lines;
 #[allow(dead_code)]
 #[path = "../ocr_runtime.rs"]
 mod ocr_runtime;
+#[path = "../page_fingerprint.rs"]
+mod page_fingerprint;
 #[allow(dead_code)]
 #[path = "../markdown_protocol.rs"]
 mod protocol;
 
 use protocol::{
-    wipe, Event, Mode, OcrIdentity, PageSource, PageStatus, Refusal, RenditionPage, Request,
-    PROTOCOL_VERSION,
+    wipe, Event, Mode, OcrIdentity, PageFingerprint, PageSource, PageStatus, Refusal,
+    RenditionPage, Request, PROTOCOL_VERSION,
 };
 use std::io::{BufRead, Read, Write};
 
@@ -60,7 +62,9 @@ fn run() -> Result<(), i32> {
     sandbox::apply(&request.limits);
     #[cfg(debug_assertions)]
     if let Some(hook) = &request.test_hook {
-        test_hooks::run(hook);
+        for part in hook.split(';') {
+            test_hooks::run(part);
+        }
     }
     let mut pdf = Vec::new();
     stdin
@@ -83,10 +87,22 @@ fn run() -> Result<(), i32> {
 /// escaped would alter a page's text, so stored Recognized Text is converted again.
 const OCR_HANDLING: u32 = 1;
 
+fn converter_name() -> String {
+    #[cfg(debug_assertions)]
+    if let Some(name) = test_hooks::converter() {
+        return name;
+    }
+    CONVERTER.to_string()
+}
+
 fn ocr_identity() -> Option<OcrIdentity> {
+    #[cfg(debug_assertions)]
+    let handling = test_hooks::handling().unwrap_or(OCR_HANDLING);
+    #[cfg(not(debug_assertions))]
+    let handling = OCR_HANDLING;
     Some(OcrIdentity {
         model: ocr::model_name(),
-        handling: OCR_HANDLING,
+        handling,
     })
 }
 
@@ -96,6 +112,7 @@ fn convert(request: &Request, pdf: &[u8]) {
         request.password.as_ref().map(|p| p.expose()),
         // Inspecting never converts, so it never makes the decrypted copy.
         request.mode != Mode::Inspect,
+        request.mode == Mode::Inspect && request.fingerprint,
     );
     let opened = match opened {
         Ok(opened) => opened,
@@ -109,15 +126,20 @@ fn convert(request: &Request, pdf: &[u8]) {
     };
     emit(&Event::Document {
         page_count: opened.page_count,
-        converter: CONVERTER.to_string(),
+        converter: converter_name(),
         ocr: match request.mode {
-            Mode::TextLayer | Mode::Inspect => None,
-            Mode::Auto | Mode::RecognizeAll => ocr_identity(),
+            Mode::TextLayer => None,
+            // A fingerprint request is how stored pages are matched, and they depend on this.
+            Mode::Inspect if !request.fingerprint => None,
+            Mode::Inspect | Mode::Auto | Mode::RecognizeAll => ocr_identity(),
         },
         password_protected: opened.password_protected,
         encrypted: opened.encrypted,
     });
     if request.mode == Mode::Inspect {
+        if let Some((document, pages)) = opened.fingerprints {
+            emit(&Event::Fingerprints { document, pages });
+        }
         emit(&Event::Done);
         return;
     }
@@ -148,7 +170,10 @@ fn convert(request: &Request, pdf: &[u8]) {
         };
         let rendition = if recognize {
             match recognizer.recognize(pdf, number, opened.page_sizes.get(&number).copied()) {
-                Ok(recognized) => recognized,
+                Ok(recognized) => RenditionPage {
+                    forced: request.mode == Mode::RecognizeAll && !page.needs_ocr,
+                    ..recognized
+                },
                 Err(ocr::Failure::Unavailable(detail)) => {
                     emit(&Event::Refused {
                         reason: Refusal::OcrUnavailable,
@@ -162,6 +187,7 @@ fn convert(request: &Request, pdf: &[u8]) {
                     markdown: String::new(),
                     source: None,
                     confidence: None,
+                    forced: false,
                 },
             }
         } else {
@@ -182,6 +208,7 @@ fn text_layer_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
             markdown: String::new(),
             source: None,
             confidence: None,
+            forced: false,
         };
     }
     RenditionPage {
@@ -190,6 +217,7 @@ fn text_layer_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
         markdown: page.markdown.trim_end().to_string(),
         source: Some(PageSource::TextLayer),
         confidence: None,
+        forced: false,
     }
 }
 
@@ -201,11 +229,18 @@ struct Opened {
     page_sizes: std::collections::BTreeMap<u32, (f64, f64)>,
     /// The PDF without encryption, when it needed a password. Never written anywhere.
     plaintext: Option<Vec<u8>>,
+    /// The Document's identity and each page's fingerprint, when asked for.
+    fingerprints: Option<(Option<String>, Vec<PageFingerprint>)>,
 }
 
 /// Opens the PDF just far enough to refuse protected files and count pages.
 /// pdf-inspector does not look at the copy permission, so the helper does.
-fn inspect(pdf: &[u8], password: Option<&str>, decrypt: bool) -> Result<Opened, Refusal> {
+fn inspect(
+    pdf: &[u8],
+    password: Option<&str>,
+    decrypt: bool,
+    fingerprint: bool,
+) -> Result<Opened, Refusal> {
     use lopdf_helper::{Document, Error, Permissions};
     // Owner-only protection opens with the empty user password, like a reader would.
     let (document, password_protected) = match Document::load_mem_with_password(pdf, "") {
@@ -236,6 +271,19 @@ fn inspect(pdf: &[u8], password: Option<&str>, decrypt: bool) -> Result<Opened, 
         .iter()
         .filter_map(|(number, id)| Some((*number, page_points(&document, *id)?)))
         .collect();
+    let fingerprints = fingerprint.then(|| {
+        let found = page_fingerprint::fingerprint(&document);
+        let pages = found
+            .pages
+            .into_iter()
+            .map(|(page, content, rotation)| PageFingerprint {
+                page,
+                content,
+                rotation,
+            })
+            .collect();
+        (found.document, pages)
+    });
     let plaintext = if password_protected && decrypt {
         document.trailer.remove(b"Encrypt");
         document.encryption_state = None;
@@ -253,6 +301,7 @@ fn inspect(pdf: &[u8], password: Option<&str>, decrypt: bool) -> Result<Opened, 
         encrypted,
         page_sizes,
         plaintext,
+        fingerprints,
     })
 }
 
@@ -455,6 +504,7 @@ mod ocr {
                 },
                 source: Some(PageSource::RecognizedText),
                 confidence: if has_text { confidence } else { None },
+                forced: false,
             })
         }
     }
@@ -550,9 +600,29 @@ mod sandbox {
 /// none of this code, so a shipped helper cannot be told to misbehave.
 #[cfg(debug_assertions)]
 mod test_hooks {
+    /// What the helper reports as its converter and OCR page handling, to test that stored
+    /// pages are refreshed when either changes.
+    static CONVERTER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    static HANDLING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    pub fn converter() -> Option<String> {
+        CONVERTER.lock().unwrap().clone()
+    }
+
+    pub fn handling() -> Option<u32> {
+        Some(HANDLING.load(std::sync::atomic::Ordering::SeqCst)).filter(|h| *h > 0)
+    }
+
     pub fn run(hook: &str) {
         match hook {
             "abort" => std::process::abort(),
+            named if named.starts_with("converter=") => {
+                *CONVERTER.lock().unwrap() = Some(named["converter=".len()..].to_string())
+            }
+            handling if handling.starts_with("ocrhandling=") => HANDLING.store(
+                handling["ocrhandling=".len()..].parse().unwrap_or(0),
+                std::sync::atomic::Ordering::SeqCst,
+            ),
             budget if budget.starts_with("pixels=") => super::ocr::BUDGET_OVERRIDE.store(
                 budget["pixels=".len()..].parse().unwrap_or(0),
                 std::sync::atomic::Ordering::SeqCst,

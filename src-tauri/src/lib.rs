@@ -16,6 +16,7 @@ mod document_intake;
 mod external_reader_contract;
 pub mod markdown_protocol;
 pub mod markdown_rendition;
+pub mod markdown_store;
 mod menu;
 pub mod ocr_runtime;
 #[cfg(target_os = "macos")]
@@ -24,7 +25,7 @@ mod pdf_print;
 mod print_panel;
 // Used by the macOS print view; plain geometry, so its tests run everywhere.
 mod pdf_replace;
-mod pdf_save;
+pub mod pdf_save;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod print_layout;
 mod recovery_drafts;

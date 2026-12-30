@@ -7,10 +7,14 @@
 //! page ranges join this module in later tickets and use the same entry points.
 
 use crate::markdown_protocol::{
-    wipe, Event, Limits, Mode, OcrIdentity, PageStatus, Refusal, Request, PROTOCOL_VERSION,
+    wipe, Event, Limits, Mode, OcrIdentity, PageFingerprint, PageStatus, Refusal, Request,
+    PROTOCOL_VERSION,
 };
 pub use crate::markdown_protocol::{PageSource, Password, RenditionPage};
+use crate::markdown_store::Fresh;
+pub use crate::markdown_store::Store;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -182,6 +186,29 @@ pub struct Rendition {
     /// The Document is encrypted, whether or not it needed a password to open.
     pub encrypted: bool,
     pub pages: Vec<RenditionPage>,
+    /// How many of `pages` came from the store, and how many were converted for this request.
+    pub stored_pages: u32,
+    pub converted_pages: u32,
+    /// Identifies the Document, not the file, so it is the same after the file is moved,
+    /// renamed or annotated. `None` without a store, for a password-protected Document, or
+    /// when its first page could not be fingerprinted.
+    pub document: Option<String>,
+    /// Only a fingerprint request carries these.
+    #[serde(skip)]
+    pub fingerprints: Option<Vec<PageFingerprint>>,
+}
+
+/// The pages of a Document that a request would have to convert.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Missing {
+    pub page_count: u32,
+    /// Pages with no usable stored result, in the order asked. A page that failed or needs OCR
+    /// stays here until a conversion that can do it succeeds.
+    pub pages: Vec<u32>,
+    pub document: Option<String>,
+    /// Nothing of this Document is ever stored, so every page counts as missing.
+    pub password_protected: bool,
 }
 
 impl Rendition {
@@ -228,6 +255,10 @@ pub struct ExportOutcome {
 pub struct Converter {
     helper: PathBuf,
     mode: Mode,
+    store: Option<Store>,
+    /// Debug builds only: a hook sent with every request, to test refreshing stored pages.
+    #[cfg(debug_assertions)]
+    hook: Option<String>,
     /// Replaces the caller's limits when the converter may recognize pages: OCR needs a
     /// much larger profile than text extraction, whatever the caller asked for.
     limits: Option<Limits>,
@@ -239,8 +270,18 @@ impl Converter {
         Self {
             helper,
             mode: Mode::TextLayer,
+            store: None,
+            #[cfg(debug_assertions)]
+            hook: None,
             limits: None,
         }
+    }
+
+    /// Keeps each converted page in the store as it arrives, and uses what the store holds
+    /// instead of converting a page again. Nothing of a password-protected Document is kept.
+    pub fn storing_in(mut self, store: Store) -> Self {
+        self.store = Some(store);
+        self
     }
 
     /// Chooses per page between the Text Layer and OCR, with the OCR limit profile.
@@ -278,6 +319,14 @@ impl Converter {
                 "the converter is missing from this installation".into(),
             ))
         }
+    }
+
+    /// Debug builds only: every request carries this hook (`converter=NAME`, `ocrhandling=N`).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn with_helper_hook(mut self, hook: &str) -> Self {
+        self.hook = Some(hook.to_owned());
+        self
     }
 
     /// Debug builds only: ask the helper to misbehave, to test crash and limit handling.
@@ -330,17 +379,12 @@ impl Converter {
         pages: Option<&[u32]>,
         limits: Limits,
     ) -> Result<Rendition, ConvertError> {
-        self.run(
-            pdf,
-            Mode::TextLayer,
-            pages,
-            limits,
-            None,
-            &Control::new(CancelToken::default()),
-        )
+        self.convert_controlled(pdf, pages, limits, &Control::new(CancelToken::default()))
     }
 
     /// Like [`convert`](Self::convert), stoppable and reporting each page as it arrives.
+    /// With a store, pages it holds are not converted again (and count as arrived at once),
+    /// and every page converted is kept when it arrives, so a cancel or crash loses none.
     pub fn convert_controlled(
         &self,
         pdf: &[u8],
@@ -348,7 +392,171 @@ impl Converter {
         limits: Limits,
         control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
-        self.run(pdf, Mode::TextLayer, pages, limits, None, control)
+        let Some(store) = &self.store else {
+            return self.run(pdf, Mode::TextLayer, pages, limits, None, control);
+        };
+        let plan = self.plan(store, pdf, pages, control)?;
+        let Some(prints) = plan
+            .prints
+            .as_ref()
+            .filter(|_| !plan.found.password_protected)
+        else {
+            // Nothing is kept of a Document that needed a password.
+            return self.run(pdf, Mode::TextLayer, pages, limits, None, control);
+        };
+        let found = &plan.found;
+        if let Some(document) = &found.document {
+            store.remember_document(document, found.page_count);
+        }
+        let stored_pages = plan.have.len() as u32;
+        if stored_pages > 0 {
+            if let Some(progress) = &control.progress {
+                progress(stored_pages);
+            }
+        }
+        let mut converted = HashMap::new();
+        let mut ocr = found.ocr.clone();
+        if !plan.missing.is_empty() {
+            let mut keep = |page: &RenditionPage| {
+                if let Some(print) = prints.get(&page.page) {
+                    if let Some(content) = &print.content {
+                        let _ = store.save(
+                            page,
+                            content,
+                            print.rotation,
+                            &found.converter,
+                            found.ocr.as_ref(),
+                        );
+                    }
+                }
+            };
+            let run = self.run_with(
+                pdf,
+                Mode::TextLayer,
+                Some(&plan.missing),
+                limits,
+                None,
+                control,
+                Run {
+                    fingerprint: false,
+                    base: stored_pages,
+                    on_page: &mut keep,
+                },
+            )?;
+            ocr = run.ocr.clone();
+            converted = run.pages.into_iter().map(|p| (p.page, p)).collect();
+        }
+        let mut have = plan.have;
+        let mut result = Vec::new();
+        let mut converted_pages = 0;
+        for number in &plan.wanted {
+            if let Some(page) = have.remove(number) {
+                result.push(page);
+            } else if let Some(page) = converted.remove(number) {
+                converted_pages += u32::from(page.status == PageStatus::Converted);
+                result.push(page);
+            }
+        }
+        Ok(Rendition {
+            page_count: found.page_count,
+            converter: found.converter.clone(),
+            ocr: if self.mode == Mode::TextLayer {
+                None
+            } else {
+                ocr
+            },
+            password_protected: false,
+            encrypted: found.encrypted,
+            pages: result,
+            stored_pages,
+            converted_pages,
+            document: found.document.clone(),
+            fingerprints: None,
+        })
+    }
+
+    /// Which of the requested pages (`None`: all) have no usable stored result, without
+    /// converting anything: cheap enough to ask before offering to convert the rest.
+    pub fn missing_pages(
+        &self,
+        pdf: &[u8],
+        pages: Option<&[u32]>,
+        control: &Control<'_>,
+    ) -> Result<Missing, ConvertError> {
+        let Some(store) = &self.store else {
+            let opened = self.inspect(pdf, Limits::TEXT_LAYER, control)?;
+            let wanted = wanted_pages(pages, opened.page_count);
+            return Ok(Missing {
+                page_count: opened.page_count,
+                pages: wanted,
+                document: None,
+                password_protected: opened.password_protected,
+            });
+        };
+        let plan = self.plan(store, pdf, pages, control)?;
+        Ok(Missing {
+            page_count: plan.found.page_count,
+            pages: plan.missing,
+            document: plan.found.document.clone(),
+            password_protected: plan.found.password_protected,
+        })
+    }
+
+    /// Opens the PDF, fingerprints its pages and looks each requested page up in the store.
+    fn plan(
+        &self,
+        store: &Store,
+        pdf: &[u8],
+        pages: Option<&[u32]>,
+        control: &Control<'_>,
+    ) -> Result<Plan, ConvertError> {
+        let mut found = self.run_with(
+            pdf,
+            Mode::Inspect,
+            None,
+            Limits::TEXT_LAYER,
+            None,
+            control,
+            Run {
+                fingerprint: true,
+                base: 0,
+                on_page: &mut |_| {},
+            },
+        )?;
+        let wanted = wanted_pages(pages, found.page_count);
+        let prints: Option<HashMap<u32, PageFingerprint>> = found
+            .fingerprints
+            .take()
+            .map(|all| all.into_iter().map(|p| (p.page, p)).collect());
+        let mut have = HashMap::new();
+        let mut missing = Vec::new();
+        let fresh = Fresh {
+            converter: &found.converter,
+            ocr: found.ocr.as_ref(),
+            recognize_all: self.mode == Mode::RecognizeAll,
+        };
+        for &number in &wanted {
+            let stored = match (&prints, found.password_protected) {
+                (Some(prints), false) => prints
+                    .get(&number)
+                    .and_then(|p| Some((p.content.as_deref()?, p.rotation)))
+                    .and_then(|(content, rotation)| store.load(number, content, rotation, &fresh)),
+                _ => None,
+            };
+            match stored {
+                Some(page) => {
+                    have.insert(number, page);
+                }
+                None => missing.push(number),
+            }
+        }
+        Ok(Plan {
+            found,
+            wanted,
+            prints,
+            have,
+            missing,
+        })
     }
 
     /// Converts the PDF and writes the `.md` file. Nothing is written unless every
@@ -400,6 +608,31 @@ impl Converter {
         test_hook: Option<&str>,
         control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
+        self.run_with(
+            pdf,
+            mode,
+            pages,
+            limits,
+            test_hook,
+            control,
+            Run {
+                fingerprint: false,
+                base: 0,
+                on_page: &mut |_| {},
+            },
+        )
+    }
+
+    fn run_with(
+        &self,
+        pdf: &[u8],
+        mode: Mode,
+        pages: Option<&[u32]>,
+        limits: Limits,
+        test_hook: Option<&str>,
+        control: &Control<'_>,
+        run: Run<'_>,
+    ) -> Result<Rendition, ConvertError> {
         if control.token.is_cancelled() {
             return Err(ConvertError::Cancelled);
         }
@@ -408,6 +641,8 @@ impl Converter {
             let _ = test_hook;
             None
         };
+        #[cfg(debug_assertions)]
+        let test_hook = test_hook.or(self.hook.as_deref());
         // Inspecting never recognizes anything, so it keeps the light limits and the plain mode.
         let (mode, limits) = if mode == Mode::Inspect {
             (mode, limits)
@@ -427,6 +662,7 @@ impl Converter {
             pages: pages.map(<[u32]>::to_vec),
             limits,
             pdf_length: pdf.len() as u64,
+            fingerprint: run.fingerprint,
             password: control.password.clone(),
             test_hook: test_hook.map(str::to_owned),
         };
@@ -458,7 +694,7 @@ impl Converter {
                 "memory limits could not be applied".into(),
             ));
         }
-        let outcome = self.exchange(&mut child, pdf, &request, &limits, control);
+        let outcome = self.exchange(&mut child, pdf, &request, &limits, control, run);
         let _ = child.kill();
         let status = child.wait().ok();
         drop(guard);
@@ -472,7 +708,9 @@ impl Converter {
         request: &Request,
         limits: &Limits,
         control: &Control<'_>,
+        run: Run<'_>,
     ) -> Result<Collected, ConvertError> {
+        let Run { base, on_page, .. } = run;
         let mut stdin = child
             .stdin
             .take()
@@ -527,11 +765,15 @@ impl Converter {
                             deadline =
                                 started + Duration::from_secs(limits.wall_seconds_for(pages));
                         }
+                        if let Event::Page(page) = &event {
+                            // Kept before anything else, so a cancel right after loses nothing.
+                            on_page(page);
+                        }
                         let is_page = matches!(event, Event::Page(_));
                         collected.accept(event);
                         if is_page {
                             if let Some(progress) = &control.progress {
-                                progress(collected.pages.len() as u32);
+                                progress(base + collected.pages.len() as u32);
                             }
                         }
                     }
@@ -558,6 +800,36 @@ impl Converter {
     }
 }
 
+/// What one helper run is asked for beyond the request itself.
+struct Run<'a> {
+    fingerprint: bool,
+    /// Pages already counted as done before this run's first page, for progress.
+    base: u32,
+    /// Called with each page as it arrives, before anything else is done with it.
+    on_page: &'a mut dyn FnMut(&RenditionPage),
+}
+
+struct Plan {
+    /// The Document as opened: counts, versions, protection and fingerprints.
+    found: Rendition,
+    /// The requested pages in order, without repeats.
+    wanted: Vec<u32>,
+    prints: Option<HashMap<u32, PageFingerprint>>,
+    /// Stored pages that can be used as they are, by page number.
+    have: HashMap<u32, RenditionPage>,
+    missing: Vec<u32>,
+}
+
+fn wanted_pages(pages: Option<&[u32]>, page_count: u32) -> Vec<u32> {
+    match pages {
+        None => (1..=page_count).collect(),
+        Some(pages) => {
+            let mut seen = std::collections::HashSet::new();
+            pages.iter().copied().filter(|p| seen.insert(*p)).collect()
+        }
+    }
+}
+
 #[derive(Default)]
 struct Collected {
     password_protected: bool,
@@ -566,6 +838,7 @@ struct Collected {
     converter: String,
     ocr: Option<OcrIdentity>,
     pages: Vec<RenditionPage>,
+    fingerprints: Option<(Option<String>, Vec<PageFingerprint>)>,
     refused: Option<(Refusal, Option<String>)>,
     done: bool,
 }
@@ -587,6 +860,7 @@ impl Collected {
                 self.ocr = ocr;
             }
             Event::Page(page) => self.pages.push(page),
+            Event::Fingerprints { document, pages } => self.fingerprints = Some((document, pages)),
             Event::Refused { reason, detail } => self.refused = Some((reason, detail)),
             Event::Done => self.done = true,
         }
@@ -612,7 +886,15 @@ impl Collected {
                 ocr: self.ocr,
                 password_protected: self.password_protected,
                 encrypted: self.encrypted,
+                stored_pages: 0,
+                converted_pages: self
+                    .pages
+                    .iter()
+                    .filter(|p| p.status == PageStatus::Converted)
+                    .count() as u32,
                 pages: self.pages,
+                document: self.fingerprints.as_ref().and_then(|(d, _)| d.clone()),
+                fingerprints: self.fingerprints.map(|(_, pages)| pages),
             }),
             _ => Err(ConvertError::Crashed),
         }
