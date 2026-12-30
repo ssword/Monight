@@ -67,7 +67,11 @@ describe('rendition coordinator', () => {
     const coordinator = createRenditionCoordinator();
     const work = gate<string>();
     let context!: RenditionJobContext;
-    coordinator.start(stoppable(work, (c) => (context = c)));
+    coordinator.start(
+      stoppable(work, (c) => {
+        context = c;
+      }),
+    );
     expect(coordinator.activity()).toMatchObject({ status: 'running', total: null, done: 0 });
     context.begin(40);
     context.report(0);
@@ -86,7 +90,11 @@ describe('rendition coordinator', () => {
     const unsubscribe = coordinator.subscribe((activity) => seen.push(activity));
     const work = gate<string>();
     let context!: RenditionJobContext;
-    const started = coordinator.start(stoppable(work, (c) => (context = c)));
+    const started = coordinator.start(
+      stoppable(work, (c) => {
+        context = c;
+      }),
+    );
     context.begin(2);
     context.report(1);
     work.resolve('x');

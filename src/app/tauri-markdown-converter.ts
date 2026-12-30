@@ -72,7 +72,8 @@ export function createTauriMarkdownConverter(
       const { signal, onProgress } = options;
       if (signal?.aborted) throw new MarkdownConversionError('cancelled', CANCELLED);
       // The id lets a cancel reach this export, and nothing else, even if it arrives first.
-      const exportId = `export-${(exports += 1)}`;
+      exports += 1;
+      const exportId = `export-${exports}`;
       const channel = createChannel();
       channel.onmessage = (message) => onProgress?.(message.done);
       const cancel = () => {

@@ -11,7 +11,10 @@ import {
 
 const markup = (): string => {
   const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
-  const progress = /<div\s+id="rendition-progress"[\s\S]*?<\/div>\s*<div id="rendition-progress-announcer"[\s\S]*?<\/div>/.exec(html);
+  const progress =
+    /<div\s+id="rendition-progress"[\s\S]*?<\/div>\s*<div id="rendition-progress-announcer"[\s\S]*?<\/div>/.exec(
+      html,
+    );
   if (!progress) throw new Error('index.html has no rendition progress');
   return `<button id="reader">reader</button>${progress[0]}`;
 };
@@ -39,9 +42,11 @@ function setup() {
 
 const root = () => document.getElementById('rendition-progress') as HTMLElement;
 const bar = () => root().querySelector('progress') as HTMLProgressElement;
-const detail = () => (root().querySelector('.rendition-progress-detail') as HTMLElement).textContent;
+const detail = () =>
+  (root().querySelector('.rendition-progress-detail') as HTMLElement).textContent;
 const cancel = () => root().querySelector('[data-rendition-cancel]') as HTMLButtonElement;
-const announcements = () => (document.getElementById('rendition-progress-announcer') as HTMLElement).textContent;
+const announcements = () =>
+  (document.getElementById('rendition-progress-announcer') as HTMLElement).textContent;
 
 describe('conversion progress card', () => {
   beforeEach(() => {
@@ -81,7 +86,9 @@ describe('conversion progress card', () => {
     context().report(3);
     expect(document.activeElement?.id).toBe('reader');
     expect(root().getAttribute('role')).toBe('group');
-    expect(document.getElementById(root().getAttribute('aria-labelledby') ?? '')?.textContent).toContain('report.pdf');
+    expect(
+      document.getElementById(root().getAttribute('aria-labelledby') ?? '')?.textContent,
+    ).toContain('report.pdf');
     expect(bar().getAttribute('aria-labelledby')).toBe('rendition-progress-label');
     expect(root().closest('dialog')).toBeNull();
   });

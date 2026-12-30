@@ -4,10 +4,7 @@
  * and the cancelling; this only says what an export does with them.
  */
 import type { DocumentQuery } from '../reader/document-queries';
-import {
-  type MarkdownConversionError,
-  type MarkdownExportOutcome,
-} from '../reader/markdown-rendition';
+import type { MarkdownConversionError, MarkdownExportOutcome } from '../reader/markdown-rendition';
 import type { PageRangeResult } from '../reader/page-range';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
 
@@ -27,7 +24,7 @@ export interface MarkdownExportFlowOptions {
     readonly title: string;
     readonly pageCount: number;
   } | null;
-  readonly query: (filePath: string) => Pick<DocumentQuery, 'exportMarkdown'> | undefined;
+  readonly query: (filePath: string) => Pick<DocumentQuery, 'exportMarkdown'> | null | undefined;
   readonly requestRange: (request: RangeRequest) => Promise<RangeChoice>;
   readonly notify: (message: string, kind: 'info' | 'error') => void;
 }

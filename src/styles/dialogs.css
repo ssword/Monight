@@ -162,7 +162,7 @@
   color: #ff9aa5;
 }
 
-.app-dialog input[aria-invalid='true'] {
+.app-dialog input[aria-invalid="true"] {
   border-color: #e2606e;
 }
 

@@ -26,7 +26,11 @@ describe('Export as Markdown dialog', () => {
       new SubmitEvent('submit', { bubbles: true, cancelable: true }),
     );
   const open = (signal?: AbortSignal) =>
-    requestMarkdownExportRange({ pageCount: 20, fileName: 'report.pdf', ...(signal ? { signal } : {}) });
+    requestMarkdownExportRange({
+      pageCount: 20,
+      fileName: 'report.pdf',
+      ...(signal ? { signal } : {}),
+    });
 
   it('defaults to all pages, so one confirmation exports everything', async () => {
     const result = open();

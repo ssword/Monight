@@ -58,7 +58,9 @@ describe('Export as Markdown flow', () => {
   });
 
   it('converts only the chosen range and mentions pages that could not be converted', async () => {
-    const { flow, exportCalls, notices } = setup({ range: { ok: true, pages: [3, 4, 5], count: 3 } });
+    const { flow, exportCalls, notices } = setup({
+      range: { ok: true, pages: [3, 4, 5], count: 3 },
+    });
     const running = flow.start();
     await settle();
     expect(exportCalls[0]?.options.pages).toEqual([3, 4, 5]);
@@ -70,7 +72,9 @@ describe('Export as Markdown flow', () => {
   });
 
   it('shows no counts while the text is being read, then pages done of the range', async () => {
-    const { flow, exportCalls, coordinator } = setup({ range: { ok: true, pages: [3, 4, 5], count: 3 } });
+    const { flow, exportCalls, coordinator } = setup({
+      range: { ok: true, pages: [3, 4, 5], count: 3 },
+    });
     void flow.start();
     await settle();
     expect(coordinator.activity()).toMatchObject({ status: 'running', total: null });
@@ -101,7 +105,9 @@ describe('Export as Markdown flow', () => {
     const first = flow.start();
     await settle();
     await flow.start();
-    expect(notices).toEqual([['An export is already running. Wait for it or cancel it first.', 'info']]);
+    expect(notices).toEqual([
+      ['An export is already running. Wait for it or cancel it first.', 'info'],
+    ]);
     expect(exportCalls).toHaveLength(1);
     exportCalls[0]?.resolve({ pageCount: 12, notConverted: [] });
     await first;
@@ -154,7 +160,9 @@ describe('Export as Markdown flow', () => {
     const { flow, exportCalls, notices } = setup();
     const running = flow.start();
     await settle();
-    exportCalls[0]?.reject(new MarkdownConversionError('copyProhibited', 'This PDF prohibits copying.'));
+    exportCalls[0]?.reject(
+      new MarkdownConversionError('copyProhibited', 'This PDF prohibits copying.'),
+    );
     await running;
     expect(notices).toEqual([['This PDF prohibits copying.', 'error']]);
   });

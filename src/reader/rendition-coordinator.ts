@@ -129,7 +129,10 @@ export function createRenditionCoordinator(): RenditionCoordinator {
         publish();
       });
       publish();
-      return { accepted: true, result: result.then(async (outcome) => (await entry.settled, outcome)) };
+      return {
+        accepted: true,
+        result: result.then(async (outcome) => (await entry.settled, outcome)),
+      };
     },
     activity,
     subscribe(listener) {

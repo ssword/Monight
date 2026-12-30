@@ -13,6 +13,7 @@ import {
 } from './app/chrome-preferences';
 import {
   requestConfirmation,
+  requestMarkdownExportRange,
   requestPageNumber,
   requestPdfPassword,
   requestPdfSaveFailure,
@@ -33,6 +34,7 @@ import {
 import { createHighlightButton, type HighlightButton } from './app/highlight-button';
 import { registerKeybindActions, toggleWindowFullScreen } from './app/keybinds';
 import { createMagnifier, type Magnifier } from './app/magnifier';
+import { createMarkdownExportFlow } from './app/markdown-export-flow';
 import {
   createMarkupToolbar,
   leaveMarkupToolOnEscape,
@@ -47,6 +49,7 @@ import {
   runReaderCommand,
 } from './app/reader-commands';
 import { createReaderSidebar, type ReaderSidebar } from './app/reader-sidebar';
+import { mountRenditionProgress } from './app/rendition-progress';
 import { createRotateButton, type RotateButton } from './app/rotate-button';
 import { NO_ITEM_STEPPING } from './app/sidebar-item-stepping';
 import { restoreReadingSessionAtStartup } from './app/startup-restoration';
@@ -94,6 +97,7 @@ import {
   type ReadingSessionStorage,
 } from './reader/reading-session-store';
 import { loadRecentDocuments, type RecentDocumentAuthority } from './reader/recent-documents';
+import { createRenditionCoordinator } from './reader/rendition-coordinator';
 import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from './scripts/filters';
 import { KeybindManager } from './scripts/keybind-manager';
 import { type MoonightSettings, SettingsManager } from './scripts/settings';
@@ -228,6 +232,7 @@ const readerMenuState = (): ReaderCommandStateInput => {
       (bookmarks?.has(activeDocument.filePath, live?.currentPage ?? 0) ?? false),
     magnifierVisible: magnifier?.visible() ?? false,
     textSelected: documentWorkspace?.hasTextSelection() ?? false,
+    renditionBusy: renditions.activity().status === 'running',
     keybinds: activeKeybinds,
   };
 };
@@ -395,24 +400,26 @@ const goToPage = async (page: number, options?: ReaderActionOptions): Promise<vo
   if (outcome?.status === 'failure') throw outcome.error;
 };
 
-/** File ▸ Export as Markdown…: saves the active Document's saved text as a `.md` file. */
-const exportActiveDocumentAsMarkdown = async (): Promise<void> => {
-  const title = activeSessionDocument(readerActions?.snapshot())?.title;
-  const query = readerActions?.query();
-  if (!query || !title) return;
-  try {
-    const outcome = await query.exportMarkdown({ fileName: `${title.replace(/\.pdf$/i, '')}.md` });
-    if (!outcome) return;
-    showToast(
-      outcome.notConverted.length > 0
-        ? `Exported ${outcome.pageCount} pages as Markdown. ${outcome.notConverted.length} could not be converted.`
-        : `Exported ${outcome.pageCount} pages as Markdown.`,
-      'info',
-    );
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : 'The export failed.', 'error');
-  }
-};
+/** The one place Markdown conversion work is scheduled, cancelled and reported. */
+const renditions = createRenditionCoordinator();
+
+/** File ▸ Export as Markdown…: choose pages and a file, then convert with progress. */
+const exportAsMarkdown = createMarkdownExportFlow({
+  coordinator: renditions,
+  activeDocument: () => {
+    const document = activeSessionDocument(readerActions?.snapshot());
+    if (!document) return null;
+    return {
+      filePath: document.filePath,
+      title: document.title,
+      pageCount: documentWorkspace?.documentPageState(document.filePath)?.pageCount ?? 0,
+    };
+  },
+  query: (filePath) => readerActions?.query(filePath),
+  requestRange: ({ pageCount, fileName, signal }) =>
+    requestMarkdownExportRange({ pageCount, fileName, signal }),
+  notify: showToast,
+});
 
 const dispatchReaderAction = async (action: ReaderAction): Promise<void> => {
   const outcome = await dispatchReaderActionOutcome(action);
@@ -717,6 +724,8 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     },
     canShutdown: () => readerActions?.isShutdownPrepared() ?? true,
     flush: async () => {
+      // Quitting stops a running export, so no partial file is left behind.
+      await renditions.cancelAll();
       await documentIntake?.quiesce();
       // Chrome preferences are best-effort and never hold up quitting.
       await chromePreferences?.flush().catch(() => undefined);
@@ -929,7 +938,14 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       setActiveTool: (toolId) => documentWorkspace?.setActiveAnnotationTool(toolId),
       presentationActive: () => presentationController?.isActive() ?? false,
     });
+    renditions.subscribe(() => syncReaderMenu());
+    mountRenditionProgress({
+      coordinator: renditions,
+      restoreFocus: () => document.getElementById('pdf-container')?.focus({ preventScroll: true }),
+    });
     readerActions.observe((snapshot) => {
+      // Closing a Document stops its export; switching to another one does not.
+      renditions.documentsChanged(snapshot.documents.map((entry) => entry.filePath));
       documentWorkspace?.project(snapshot);
       const hasDocument = snapshot.documents.length > 0;
       if (!hasDocument) {
@@ -1089,7 +1105,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         },
       },
       magnifier,
-      markdownExport: modules.markdownConverter ? { start: exportActiveDocumentAsMarkdown } : null,
+      markdownExport: modules.markdownConverter ? { start: exportAsMarkdown.start } : null,
       find: {
         open: () => readerSidebar?.focusSearch(),
         step: (direction) => readerSidebar?.stepSearch(direction),
