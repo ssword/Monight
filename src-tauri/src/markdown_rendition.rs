@@ -772,21 +772,8 @@ impl Converter {
         let Some(store) = &self.store else {
             return Ok(nothing(0));
         };
-        // A PDF that cannot be opened has no Document identity, so the file stands for it.
-        let file = digest(&[b"file", pdf]);
-        if store.skips(&file, CONVERTER, &file).everything {
+        let Some(plan) = self.unasked_plan(store, pdf, control)? else {
             return Ok(nothing(0));
-        }
-        let plan = match self.plan(store, pdf, None, control) {
-            Ok(plan) => plan,
-            Err(error) => {
-                // Unopened, its protection is unknown: an encrypted file is never noted.
-                let encrypted = pdf.windows(8).any(|w| w == b"/Encrypt");
-                if gives_up(&error) && !encrypted {
-                    store.note_gave_up(&file, CONVERTER, &file);
-                }
-                return Err(error);
-            }
         };
         let found = &plan.found;
         if found.password_protected {
@@ -815,6 +802,65 @@ impl Converter {
         self.store_until(pdf, Some(&pages), Limits::TEXT_LAYER, control, interrupt)
     }
 
+    /// [`plan`](Self::plan) of the whole Document for work nobody asked for. `None` for a file
+    /// that stopped the converter on opening before, which is not opened again; a file that
+    /// does so now is noted. Nothing is noted of an encrypted one.
+    fn unasked_plan(
+        &self,
+        store: &Store,
+        pdf: &[u8],
+        control: &Control<'_>,
+    ) -> Result<Option<Plan>, ConvertError> {
+        // A PDF that cannot be opened has no Document identity, so the file stands for it.
+        let file = digest(&[b"file", pdf]);
+        if store.skips(&file, CONVERTER, &file).everything {
+            return Ok(None);
+        }
+        match self.plan(store, pdf, None, control) {
+            Ok(plan) => Ok(Some(plan)),
+            Err(error) => {
+                // Unopened, its protection is unknown: an encrypted file is never noted.
+                let encrypted = pdf.windows(8).any(|w| w == b"/Encrypt");
+                if gives_up(&error) && !encrypted {
+                    store.note_gave_up(&file, CONVERTER, &file);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// [`missing_pages`](Self::missing_pages) of the whole Document, asked by Monight itself:
+    /// at low priority, and `None` without an answer for a Document that automatic conversion
+    /// has given up on.
+    pub fn check_missing_pages(
+        &self,
+        pdf: &[u8],
+        control: &Control<'_>,
+    ) -> Result<Option<Missing>, ConvertError> {
+        let mut unasked = self.clone();
+        unasked.background = true;
+        let Some(store) = &self.store else {
+            return unasked.missing_pages(pdf, None, control).map(Some);
+        };
+        let Some(plan) = unasked.unasked_plan(store, pdf, control)? else {
+            return Ok(None);
+        };
+        if let (Some(document), Some(prints)) = (&plan.found.document, &plan.prints) {
+            let converter = identity(
+                &plan.found.converter,
+                plan.found.ocr.as_ref(),
+                plan.recognize_all,
+            );
+            if store
+                .skips(document, &converter, &content_of(prints))
+                .everything
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(plan.into_missing()))
+    }
+
     /// Which of the requested pages (`None`: all) have no usable stored result, without
     /// converting anything: cheap enough to ask before offering to convert the rest.
     pub fn missing_pages(
@@ -834,12 +880,7 @@ impl Converter {
             });
         };
         let plan = self.plan(store, pdf, pages, control)?;
-        Ok(Missing {
-            page_count: plan.found.page_count,
-            pages: plan.missing,
-            document: plan.found.document.clone(),
-            password_protected: plan.found.password_protected,
-        })
+        Ok(plan.into_missing())
     }
 
     /// Opens the PDF, fingerprints its pages and looks each requested page up in the store.
@@ -1365,6 +1406,17 @@ struct Plan {
     missing: Vec<u32>,
     /// Every page of the Document is to be recognized.
     recognize_all: bool,
+}
+
+impl Plan {
+    fn into_missing(self) -> Missing {
+        Missing {
+            page_count: self.found.page_count,
+            pages: self.missing,
+            document: self.found.document,
+            password_protected: self.found.password_protected,
+        }
+    }
 }
 
 /// A page with nothing to show for it.

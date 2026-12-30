@@ -232,6 +232,42 @@ fn a_pdf_that_crashes_the_converter_on_opening_is_not_opened_again() {
 }
 
 #[test]
+fn the_unasked_check_opens_a_pdf_that_crashes_on_opening_only_once() {
+    let home = tempfile::tempdir().unwrap();
+    let pdf = text_pdf(2);
+    let crashing = converter(home.path()).with_helper_hook("abort");
+    assert_eq!(
+        crashing.check_missing_pages(&pdf, &control()).unwrap_err(),
+        ConvertError::Crashed
+    );
+
+    // Restarted: neither the check nor automatic conversion opens it again.
+    let restarted = converter(home.path());
+    assert_eq!(restarted.check_missing_pages(&pdf, &control()), Ok(None));
+    assert_eq!(automatically(&restarted, &pdf).unwrap().converted_pages, 0);
+    assert_eq!(missing(home.path(), &pdf), [1, 2], "a reader still can");
+}
+
+#[test]
+fn the_unasked_check_leaves_alone_a_document_that_was_given_up_until_it_changes() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-orientations.pdf");
+    let pages = |pdf: &[u8]| {
+        converter(home.path())
+            .check_missing_pages(pdf, &control())
+            .unwrap()
+            .map(|missing| missing.pages.len())
+    };
+    assert_eq!(pages(&scan), Some(7));
+
+    let crashing = converter(home.path()).with_helper_hook("abortAtPage=all");
+    automatically(&crashing, &scan).unwrap_err();
+    assert_eq!(pages(&scan), None);
+    assert_eq!(pages(&with_page_changed(&scan, 1)), Some(7));
+}
+
+#[test]
 fn protected_pdfs_are_refused_and_nothing_about_them_is_written() {
     let home = tempfile::tempdir().unwrap();
     for (name, refusal) in [
@@ -243,10 +279,20 @@ fn protected_pdfs_are_refused_and_nothing_about_them_is_written() {
             automatically(&converter(home.path()), &pdf).unwrap_err(),
             refusal
         );
+        assert_eq!(
+            converter(home.path())
+                .check_missing_pages(&pdf, &control())
+                .unwrap_err(),
+            refusal
+        );
         // Even when opening it crashes the converter.
         let crashing = converter(home.path()).with_helper_hook("abort");
         assert_eq!(
             automatically(&crashing, &pdf).unwrap_err(),
+            ConvertError::Crashed
+        );
+        assert_eq!(
+            crashing.check_missing_pages(&pdf, &control()).unwrap_err(),
             ConvertError::Crashed
         );
         assert_eq!(stored_files(home.path()), 0, "{name}");

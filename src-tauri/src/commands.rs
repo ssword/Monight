@@ -1326,8 +1326,10 @@ pub struct MarkdownMissingPages {
 }
 
 /// Which pages of the saved Document a conversion would still have to do, converting none.
-/// Refused like a conversion would be: `copyProhibited`, or `passwordRequired` for a PDF whose
-/// text is never stored.
+/// Monight asks this itself, to set up the Tools command, so it runs at low priority. Refused
+/// like a conversion would be: `copyProhibited`, or `passwordRequired` for a PDF whose text is
+/// never stored. A Document that automatic conversion has given up on is not answered for,
+/// which is reported as `crashed` and leaves the command as it is when nothing is known.
 #[command]
 pub async fn markdown_missing_pages(
     window: tauri::WebviewWindow,
@@ -1354,7 +1356,8 @@ pub async fn markdown_missing_pages(
         let missing = crate::markdown_rendition::Converter::beside_executable()?
             .storing_in(store)
             .sharing(cache)
-            .missing_pages(&source.bytes, None, &Control::new(running.token.clone()))?;
+            .check_missing_pages(&source.bytes, &Control::new(running.token.clone()))?
+            .ok_or(ConvertError::Crashed)?;
         Ok(MarkdownMissingPages {
             page_count: missing.page_count,
             missing_pages: missing.pages,

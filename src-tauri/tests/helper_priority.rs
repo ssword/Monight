@@ -81,8 +81,32 @@ fn threads_during(automatic: bool) -> Vec<(i32, i32)> {
     threads
 }
 
+/// The same for the unasked check behind the Tools command, held just after it starts.
+fn threads_during_check() -> Vec<(i32, i32)> {
+    let home = tempfile::tempdir().unwrap();
+    let scan = std::fs::read(format!(
+        "{}/tests/fixtures/ocr/scanned-statement.pdf",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let converter = Converter::new(env!("CARGO_BIN_EXE_monight-md-helper").into())
+        .recognizing()
+        .storing_in(Store::open(home.path().join("store")))
+        .with_helper_hook("spin");
+    let token = CancelToken::default();
+    let cancel = token.clone();
+    let run = std::thread::spawn(move || {
+        let _ = converter.check_missing_pages(&scan, &Control::new(token));
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let threads = helper_threads();
+    cancel.cancel();
+    run.join().unwrap();
+    threads
+}
+
 #[test]
-fn an_automatic_run_is_low_priority_and_a_readers_is_not() {
+fn unasked_runs_are_low_priority_and_a_readers_is_not() {
     const IDLE: i32 = 3;
     let automatic = threads_during(true);
     // The main thread, the conversion's and at least one of the engine's.
@@ -90,6 +114,12 @@ fn an_automatic_run_is_low_priority_and_a_readers_is_not() {
     assert!(
         automatic.iter().all(|&(nice, io)| nice == 19 && io == IDLE),
         "{automatic:?}"
+    );
+
+    let check = threads_during_check();
+    assert!(
+        !check.is_empty() && check.iter().all(|&(nice, io)| nice == 19 && io == IDLE),
+        "{check:?}"
     );
 
     // SAFETY: getpriority takes two integers.
