@@ -80,7 +80,7 @@ export function mountRenditionProgress({
     }
     if (cancelling && !announcedCancelling) {
       announcedCancelling = true;
-      say('Cancelling the export.');
+      say(`Cancelling the ${activity.kind === 'convert' ? 'conversion' : 'export'}.`);
     }
   };
 

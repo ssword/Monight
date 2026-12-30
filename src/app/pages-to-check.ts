@@ -13,6 +13,8 @@ export interface PagesToCheck {
   readonly failed: readonly number[];
   /** Pages converted by OCR below the confidence cutoff. */
   readonly lowConfidence: readonly number[];
+  /** False after Convert All Pages, which writes no file; the note says so. */
+  readonly madeFile?: boolean;
 }
 
 export interface PagesToCheckOptions {
@@ -77,6 +79,7 @@ export function mountPagesToCheck({
   const heading = root?.querySelector<HTMLElement>('#pages-to-check-title');
   const groups = root?.querySelector<HTMLElement>('.pages-to-check-groups');
   const close = root?.querySelector<HTMLButtonElement>('[data-pages-to-check-close]');
+  const note = root?.querySelector<HTMLElement>('.pages-to-check-note');
   if (!root || !heading || !groups || !close) return null;
 
   const dismiss = () => {
@@ -98,6 +101,11 @@ export function mountPagesToCheck({
       // Nothing to check: no card, and an earlier list stays until the reader dismisses it.
       if (list.failed.length === 0 && list.lowConfidence.length === 0) return;
       heading.textContent = `Pages to check in ${list.title}`;
+      if (note) {
+        const missing =
+          list.madeFile === false ? 'have no stored text' : 'have no text in the file';
+        note.textContent = `Pages marked “could not be converted” ${missing}. Pages that may contain errors were read with low confidence.`;
+      }
       const next: HTMLElement[] = [];
       if (list.failed.length > 0) {
         next.push(groupElement('Could not be converted', list.failed, list.filePath, goTo));

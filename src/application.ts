@@ -34,6 +34,8 @@ import {
 import { createHighlightButton, type HighlightButton } from './app/highlight-button';
 import { registerKeybindActions, toggleWindowFullScreen } from './app/keybinds';
 import { createMagnifier, type Magnifier } from './app/magnifier';
+import { createMarkdownConversionStatus } from './app/markdown-conversion-status';
+import { createMarkdownConvertFlow } from './app/markdown-convert-flow';
 import { createMarkdownExportFlow } from './app/markdown-export-flow';
 import {
   createMarkupToolbar,
@@ -234,6 +236,7 @@ const readerMenuState = (): ReaderCommandStateInput => {
     magnifierVisible: magnifier?.visible() ?? false,
     textSelected: documentWorkspace?.hasTextSelection() ?? false,
     renditionBusy: renditions.activity().status === 'running',
+    markdownConversion: conversionStatus.current(),
     keybinds: activeKeybinds,
   };
 };
@@ -245,6 +248,7 @@ const readerMenu = createReaderMenu({
   context: () => readerCommandContext,
 });
 const syncReaderMenu = (): void => {
+  conversionStatus.update();
   void readerMenu.sync();
 };
 
@@ -309,6 +313,8 @@ const dispatchReaderActionOutcome = async (action: ReaderAction, options?: Reade
   const saving = action.type === 'saveDocument' || action.type === 'saveDocumentAs';
   const query = saving ? actions.query(action.filePath) : null;
   const outcome = await actions.dispatch(action, options);
+  // A save changes the saved file without necessarily changing anything else.
+  if (saving) syncReaderMenu();
   if (saving && query?.isCurrent() && outcome.status === 'failure') {
     const title =
       actions.snapshot().documents.find((item) => item.filePath === query.filePath)?.title ?? 'PDF';
@@ -407,24 +413,51 @@ const renditions = createRenditionCoordinator();
 /** The list of pages to check after an export; mounted once the page exists. */
 let pagesToCheck: ReturnType<typeof mountPagesToCheck> = null;
 
+const activeConvertible = () => {
+  const document = activeSessionDocument(readerActions?.snapshot());
+  if (!document) return null;
+  return {
+    filePath: document.filePath,
+    title: document.title,
+    pageCount: documentWorkspace?.documentPageState(document.filePath)?.pageCount ?? 0,
+  };
+};
+
 /** File ▸ Export as Markdown…: choose pages and a file, then convert with progress. */
 const exportAsMarkdown = createMarkdownExportFlow({
   coordinator: renditions,
-  activeDocument: () => {
-    const document = activeSessionDocument(readerActions?.snapshot());
-    if (!document) return null;
-    return {
-      filePath: document.filePath,
-      title: document.title,
-      pageCount: documentWorkspace?.documentPageState(document.filePath)?.pageCount ?? 0,
-    };
-  },
+  activeDocument: activeConvertible,
   query: (filePath) => readerActions?.query(filePath),
   requestRange: ({ pageCount, fileName, signal }) =>
     requestMarkdownExportRange({ pageCount, fileName, signal }),
   requestPassword: ({ fileName, reason, signal }) => requestPdfPassword(fileName, reason, signal),
   notify: showToast,
   showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
+  record: (filePath, result) => conversionStatus.record(filePath, result),
+});
+
+/** Tools ▸ Convert All Pages to Markdown. */
+const convertToMarkdown = createMarkdownConvertFlow({
+  coordinator: renditions,
+  activeDocument: activeConvertible,
+  query: (filePath) => readerActions?.query(filePath),
+  notify: showToast,
+  showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
+  record: (filePath, result) => conversionStatus.record(filePath, result),
+  recordStopped: (filePath) => conversionStatus.recordStopped(filePath),
+});
+
+/** Whether that command has anything left to do for the active Document. */
+const conversionStatus = createMarkdownConversionStatus({
+  coordinator: renditions,
+  activeDocument: () => {
+    const filePath = readerActions?.snapshot().activeDocumentPath;
+    const query = filePath ? readerActions?.query(filePath) : null;
+    const version = query?.savedVersion();
+    if (!filePath || !query || !version) return null;
+    return { filePath, version, missingPages: () => query.missingMarkdownPages() };
+  },
+  onChange: () => syncReaderMenu(),
 });
 
 const dispatchReaderAction = async (action: ReaderAction): Promise<void> => {
@@ -963,6 +996,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     readerActions.observe((snapshot) => {
       // Closing a Document stops its export; switching to another one does not.
       renditions.documentsChanged(snapshot.documents.map((entry) => entry.filePath));
+      conversionStatus.documentsChanged(snapshot.documents.map((entry) => entry.filePath));
       documentWorkspace?.project(snapshot);
       const hasDocument = snapshot.documents.length > 0;
       if (!hasDocument) {
@@ -1123,6 +1157,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       },
       magnifier,
       markdownExport: modules.markdownConverter ? { start: exportAsMarkdown.start } : null,
+      markdownConversion: modules.markdownConverter ? { start: convertToMarkdown.start } : null,
       find: {
         open: () => readerSidebar?.focusSearch(),
         step: (direction) => readerSidebar?.stepSearch(direction),
@@ -1207,6 +1242,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
           };
         }
       },
+      storedTextCleared: () => conversionStatus.storedTextCleared(),
       clearReadingHistory: async () => {
         if (!settingsManager || !acceptsReaderWork()) return;
         await settingsManager.clearPersistedReadingSession();

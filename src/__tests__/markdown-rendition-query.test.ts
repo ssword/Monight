@@ -30,6 +30,13 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
     chooseDestination: vi.fn(async () => null),
     releaseDestination: vi.fn(async () => undefined),
     checkSource: vi.fn(async () => ({ pageCount: 2, passwordProtected: false })),
+    missingPages: vi.fn(async () => ({ pageCount: 2, missingPages: [2] })),
+    convertPages: vi.fn(async () => ({
+      pageCount: 2,
+      convertedPages: 1,
+      notConverted: [],
+      lowConfidence: [],
+    })),
     exportMarkdown: vi.fn(async () => ({
       passwordProtected: false,
       pageCount: 2,
@@ -391,5 +398,37 @@ describe('Document Query: exporting the Markdown Rendition', () => {
       expect(converter.releaseDestination).toHaveBeenCalledWith('dest-1');
       expect(converter.exportMarkdown).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('Document Query: converting the remaining pages', () => {
+  it('asks about and converts the saved file, changing no state', async () => {
+    const converter = fakeConverter();
+    const reader = await openReader(converter, runtime('saved-file-token'));
+    const before = reader.snapshot();
+    const query = reader.query(DOCUMENT.filePath);
+
+    await expect(query?.missingMarkdownPages()).resolves.toEqual({
+      pageCount: 2,
+      missingPages: [2],
+    });
+    await expect(query?.convertMarkdown({ pages: [2] })).resolves.toMatchObject({
+      convertedPages: 1,
+    });
+
+    expect(converter.missingPages).toHaveBeenCalledWith('saved-file-token');
+    expect(converter.convertPages).toHaveBeenCalledWith('saved-file-token', { pages: [2] });
+    expect(query?.savedVersion()).toBe('saved-file-token:0');
+    expect(reader.snapshot()).toEqual(before);
+  });
+
+  it('asks nothing of a Document with no saved file', async () => {
+    const converter = fakeConverter();
+    const reader = await openReader(converter, runtime(null));
+    const query = reader.query(DOCUMENT.filePath);
+    expect(query?.savedVersion()).toBeNull();
+    await expect(query?.missingMarkdownPages()).resolves.toBeNull();
+    await expect(query?.convertMarkdown()).resolves.toBeNull();
+    expect(converter.convertPages).not.toHaveBeenCalled();
   });
 });

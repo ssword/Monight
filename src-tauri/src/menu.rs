@@ -249,6 +249,7 @@ const TOOLS_MENU: &[ReaderMenuEntry] = &[
     check("tools.text-selection", "Text Selection"),
     command("tools.magnifier", "Show Magnifier"),
     command("tools.bookmark", "Add Bookmark"),
+    command("tools.convert-markdown", "Convert All Pages to Markdown"),
     Listed {
         id: "tools.annotate",
         text: "Annotate",
@@ -941,6 +942,7 @@ mod tests {
                 "Text Selection",
                 "Show Magnifier",
                 "Add Bookmark",
+                "Convert All Pages to Markdown",
                 "Annotate",
                 "[section]"
             ]
@@ -1052,6 +1054,15 @@ mod tests {
     }
 
     #[test]
+    fn convert_all_pages_is_a_reader_command_that_starts_disabled() {
+        assert_eq!(
+            reader_command("tools.convert-markdown"),
+            Some("tools.convert-markdown")
+        );
+        assert!(!initially_enabled("tools.convert-markdown"));
+    }
+
+    #[test]
     fn window_tab_items_are_forwarded_as_reader_commands() {
         assert_eq!(
             reader_command(WINDOW_PREVIOUS_TAB),
@@ -1145,7 +1156,7 @@ mod tests {
         // Rust cannot see PAGE_ROTATION_VERIFIED: TypeScript fills the section
         // only once Page Rotation is verified, so the menu has no Rotate item
         // until then.
-        assert_eq!(section_start("tools.rotate"), Some(4));
+        assert_eq!(section_start("tools.rotate"), Some(5));
         assert_eq!(section_start("tools.annotate"), None);
         assert_eq!(section_start("tools.text-selection"), None);
         let items: Vec<ListedMenuItem> = serde_json::from_value(serde_json::json!([

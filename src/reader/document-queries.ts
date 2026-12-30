@@ -9,10 +9,13 @@ import type {
 import {
   EMPTY_MARKDOWN_RENDITION,
   MarkdownConversionError,
+  type MarkdownConversionOptions,
+  type MarkdownConversionOutcome,
   type MarkdownConverter,
   type MarkdownExportDestination,
   type MarkdownExportOptions,
   type MarkdownExportOutcome,
+  type MarkdownMissingPages,
   type MarkdownRendition,
   type MarkdownRenditionOptions,
 } from './markdown-rendition';
@@ -43,6 +46,8 @@ export interface DocumentRuntime {
   editing?: NativePdfEditing;
   preparePrintDocument?: () => Promise<Uint8Array>;
   saveSource?: string;
+  /** How many times the saved file has been written over under the same source token. */
+  savedRevision?: number;
   recovery?: { sourceVersion: string };
   readonly content: DocumentContent;
   destroy(): Promise<void>;
@@ -87,6 +92,21 @@ export interface DocumentQuery {
   markdownRendition(
     options?: MarkdownRenditionOptions & DocumentQueryOptions,
   ): Promise<MarkdownRendition>;
+  /**
+   * Identifies the saved file's content, for remembering answers about it; it changes when
+   * the Document is saved. Null when there is no saved file or the query is not current.
+   */
+  savedVersion(): string | null;
+  /** The pages not converted and stored yet; null when there is nothing to ask about. */
+  missingMarkdownPages(options?: DocumentQueryOptions): Promise<MarkdownMissingPages | null>;
+  /**
+   * Converts and stores what remains of the saved Document, writing no file and returning no
+   * text. Null when there is nothing to convert from; rejects with a MarkdownConversionError,
+   * with code 'cancelled' when `signal` aborts.
+   */
+  convertMarkdown(
+    options?: MarkdownConversionOptions & DocumentQueryOptions,
+  ): Promise<MarkdownConversionOutcome | null>;
   /**
    * Asks where to save, then writes the saved Document's Markdown Rendition there. A
    * Document-scoped effect like printing: it never changes settled state or the PDF.
@@ -204,6 +224,34 @@ export function createDocumentQuery({
       return {
         pageCount: rendition.pageCount,
         pages: rendition.pages.map((page) => ({ ...page })),
+      };
+    },
+    savedVersion() {
+      return !isCurrent() || !runtime.saveSource
+        ? null
+        : `${runtime.saveSource}:${runtime.savedRevision ?? 0}`;
+    },
+    async missingMarkdownPages(options = {}) {
+      const sourceToken = runtime.saveSource;
+      if (cancelled(options) || !markdownConverter || !sourceToken) return null;
+      const missing = await markdownConverter.missingPages(sourceToken);
+      return cancelled(options)
+        ? null
+        : { pageCount: missing.pageCount, missingPages: [...missing.missingPages] };
+    },
+    async convertMarkdown(options = {}) {
+      const sourceToken = runtime.saveSource;
+      if (cancelled(options) || !markdownConverter || !sourceToken) return null;
+      const { pages, signal, onProgress } = options;
+      const outcome = await markdownConverter.convertPages(sourceToken, {
+        ...(pages ? { pages } : {}),
+        ...(signal ? { signal } : {}),
+        ...(onProgress ? { onProgress } : {}),
+      });
+      return {
+        ...outcome,
+        notConverted: [...outcome.notConverted],
+        lowConfidence: [...outcome.lowConfidence],
       };
     },
     async exportMarkdown(options) {

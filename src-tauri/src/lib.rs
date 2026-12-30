@@ -364,6 +364,8 @@ pub fn run() {
             commands::export_markdown,
             commands::check_markdown_source,
             commands::cancel_markdown_export,
+            commands::markdown_missing_pages,
+            commands::convert_markdown_pages,
             commands::fit_main_window_for_pdf,
             commands::set_window_chrome,
             commands::actual_size_zoom,

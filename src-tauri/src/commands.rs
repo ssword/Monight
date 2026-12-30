@@ -72,7 +72,10 @@ pub async fn clear_stored_text(app: AppHandle, window: tauri::WebviewWindow) -> 
     let store = markdown_store(&app)?;
     tauri::async_runtime::spawn_blocking(move || store.clear())
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // The reader may have remembered that pages were stored.
+    let _ = tauri::Emitter::emit_to(&app, "main", "stored-text-cleared", ());
+    Ok(())
 }
 
 /// Deletes stored text unused for 90 days, once after launch, without delaying anything.
@@ -1289,6 +1292,86 @@ pub async fn check_markdown_source(
             page_count: opened.page_count,
             password_protected: opened.password_protected,
         })
+    })
+    .await
+    .map_err(|e| ConvertError::Unavailable(e.to_string()))?
+}
+
+/// How many pages a Document has and which of them aren't stored yet.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownMissingPages {
+    pub page_count: u32,
+    pub missing_pages: Vec<u32>,
+}
+
+/// Which pages of the saved Document a conversion would still have to do, converting none.
+/// Refused like a conversion would be: `copyProhibited`, or `passwordRequired` for a PDF whose
+/// text is never stored.
+#[command]
+pub async fn markdown_missing_pages(
+    window: tauri::WebviewWindow,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
+) -> Result<MarkdownMissingPages, crate::markdown_rendition::ConvertError> {
+    use crate::markdown_rendition::{Control, ConvertError};
+    static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    require_main_reader(&window).map_err(ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(ConvertError::Unavailable)?;
+    let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Registered so that quitting stops its helper too.
+        let id = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let exports = app.state::<MarkdownExports>();
+        let running = exports.begin(&format!("check-{id}"));
+        let missing = crate::markdown_rendition::Converter::beside_executable()?
+            .storing_in(store)
+            .missing_pages(&source.bytes, None, &Control::new(running.token.clone()))?;
+        Ok(MarkdownMissingPages {
+            page_count: missing.page_count,
+            missing_pages: missing.pages,
+        })
+    })
+    .await
+    .map_err(|e| ConvertError::Unavailable(e.to_string()))?
+}
+
+/// Converts and stores the saved Document's pages that aren't stored yet (`pages`: only among
+/// these), writing no file and returning no text. Stopped by `cancel_markdown_export` with
+/// `export_id`; finished pages are kept.
+#[command]
+pub async fn convert_markdown_pages(
+    window: tauri::WebviewWindow,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
+    pages: Option<Vec<u32>>,
+    export_id: String,
+    on_progress: tauri::ipc::Channel<MarkdownExportProgress>,
+) -> Result<crate::markdown_rendition::StoredPages, crate::markdown_rendition::ConvertError> {
+    use crate::markdown_rendition::{Control, ConvertError};
+    require_main_reader(&window).map_err(ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(ConvertError::Unavailable)?;
+    let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let exports = app.state::<MarkdownExports>();
+        let running = exports.begin(&export_id);
+        let control = Control::new(running.token.clone()).on_progress(|done| {
+            let _ = on_progress.send(MarkdownExportProgress { done });
+        });
+        crate::markdown_rendition::Converter::beside_executable()?
+            .storing_in(store)
+            .store_pages(
+                &source.bytes,
+                pages.as_deref(),
+                crate::markdown_protocol::Limits::TEXT_LAYER,
+                &control,
+            )
     })
     .await
     .map_err(|e| ConvertError::Unavailable(e.to_string()))?

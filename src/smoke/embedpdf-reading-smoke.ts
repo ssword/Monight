@@ -106,6 +106,7 @@ async function run() {
     bookmarks: null,
     magnifier: null,
     markdownExport: null,
+    markdownConversion: null,
     find: null,
   };
   registerKeybindActions({

@@ -72,6 +72,11 @@ function fakeContext(overrides: Partial<ReaderCommandContext> = {}) {
       return true;
     },
     magnifier: { toggle: () => calls.push('magnifier') },
+    markdownConversion: {
+      start: async () => {
+        calls.push('markdown-convert');
+      },
+    },
     markdownExport: {
       start: async () => {
         calls.push('markdown-export');
@@ -149,6 +154,45 @@ describe('Reader Commands', () => {
         binds: [],
       });
       expect(stateOf({ keybinds })?.accelerator).toBeNull();
+    }
+  });
+
+  it('Tools ▸ Convert All Pages to Markdown starts the conversion', async () => {
+    const { context, calls } = fakeContext();
+    expect(await runReaderCommand('tools.convert-markdown', context)).toBe(true);
+    expect(calls).toEqual(['markdown-convert']);
+  });
+
+  it('Convert All Pages is enabled only when there may be something to convert', () => {
+    const stateOf = (overrides: Partial<ReaderCommandStateInput>) =>
+      readerCommandStates(input(overrides)).find(({ id }) => id === 'tools.convert-markdown');
+    const named = 'Convert All Pages to Markdown';
+    // Before the answer is in, the command is offered: running it says why if it can't.
+    expect(stateOf({})).toMatchObject({ enabled: true, text: named });
+    expect(stateOf({ markdownConversion: { status: 'unknown' } })?.enabled).toBe(true);
+    expect(stateOf({ markdownConversion: { status: 'remaining' } })?.enabled).toBe(true);
+    for (const status of ['complete', 'copyProhibited', 'passwordRequired'] as const) {
+      expect(stateOf({ markdownConversion: { status } })?.enabled).toBe(false);
+    }
+    expect(stateOf({ renditionBusy: true })?.enabled).toBe(false);
+    expect(stateOf({ activeDocument: null })?.enabled).toBe(false);
+    expect(stateOf({ markdownConversion: { status: 'retry', pages: 2 } })).toMatchObject({
+      enabled: true,
+      text: 'Retry 2 Unconverted Pages',
+    });
+    expect(stateOf({ markdownConversion: { status: 'retry', pages: 1 } })?.text).toBe(
+      'Retry 1 Unconverted Page',
+    );
+  });
+
+  it('Convert All Pages can be given a shortcut and has none by default', async () => {
+    const { defaultKeybinds } = await import('../scripts/keybind-defaults');
+    for (const platform of ['mac', 'other'] as const) {
+      expect(defaultKeybinds(platform).ConvertMarkdown).toMatchObject({
+        displayName: 'Convert All Pages to Markdown',
+        data: 'tools.convert-markdown',
+        binds: [],
+      });
     }
   });
 
