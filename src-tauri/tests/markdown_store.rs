@@ -1292,8 +1292,8 @@ fn highlights_notes_and_free_text_still_do_not_matter() {
 }
 
 #[test]
-fn a_changed_form_field_does_not_repeat_ocr_on_a_page_that_was_recognized() {
-    // Recognition renders the page without its form fields, so their values are not in it.
+fn a_changed_form_field_repeats_ocr_on_a_page_that_was_recognized() {
+    // A recognized page's Markdown holds the field values too.
     let home = tempfile::tempdir().unwrap();
     let converter = recognizing(home.path()).recognizing_every_page();
     let filled = |value: &str| with_field(&report(), 1, "owner", value);
@@ -1301,9 +1301,12 @@ fn a_changed_form_field_does_not_repeat_ocr_on_a_page_that_was_recognized() {
     assert_eq!(counts(&first), (0, 1));
     assert_eq!(first.pages[0].source, Some(PageSource::RecognizedText));
     assert_eq!(
-        counts(&convert_ocr(&converter, &filled("Bob"), Some(&[1]))),
+        counts(&convert_ocr(&converter, &filled("Alice"), Some(&[1]))),
         (1, 0)
     );
+    let changed = convert_ocr(&converter, &filled("Bob"), Some(&[1]));
+    assert_eq!(counts(&changed), (0, 1));
+    assert!(changed.pages[0].markdown.contains("Bob"));
 }
 
 #[test]

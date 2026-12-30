@@ -640,7 +640,7 @@ fn manifest_file(name: &str) -> String {
 fn the_converter_is_pinned_exactly_and_reports_that_version() {
     let manifest = manifest_file("Cargo.toml");
     assert!(manifest.contains(r#"pdf-inspector = { version = "=1.27.2""#));
-    assert_eq!(mixed_report().converter, "pdf-inspector 1.27.2");
+    assert_eq!(mixed_report().converter, "pdf-inspector 1.27.2 (Monight 2)");
 }
 
 #[test]

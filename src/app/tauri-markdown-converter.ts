@@ -104,6 +104,7 @@ export function createTauriMarkdownConverter(
     releaseDestination: (token) => call<void>('release_markdown_destination', { token }),
     missingPages: (sourceToken) =>
       call<MarkdownMissingPages>('markdown_missing_pages', { sourceToken }),
+    recognizeAll: (sourceToken) => call<boolean>('markdown_recognize_all', { sourceToken }),
     convertPages: (sourceToken, options = {}) =>
       cancellable(options, (running) =>
         call<MarkdownConversionOutcome>('convert_markdown_pages', {
@@ -119,6 +120,7 @@ export function createTauriMarkdownConverter(
           destinationToken,
           pages: options.pages ?? null,
           password: options.password ?? null,
+          recognizeAll: options.recognizeAll ?? null,
           ...running,
         }),
       ),
