@@ -38,7 +38,8 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
       notConverted: [],
       lowConfidence: [],
     })),
-    convertAutomatically: vi.fn(async () => undefined),
+    convertAutomatically: vi.fn(async () => ({ waitingForPower: false })),
+    onBattery: vi.fn(async () => false),
     exportMarkdown: vi.fn(async () => ({
       passwordProtected: false,
       pageCount: 2,

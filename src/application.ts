@@ -471,6 +471,7 @@ const offerAutomaticConversion = (): void => {
           documentPath: filePath,
           version,
           convert: (request) => query.convertMarkdownAutomatically(request),
+          onBattery: () => query.onBattery(),
         }
       : null,
   );

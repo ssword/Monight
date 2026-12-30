@@ -73,6 +73,20 @@ impl Limits {
         per_page_seconds: 600,
         per_page_cpu_seconds: 6000,
     };
+
+    /// These limits for a run at low priority, which may be given only an efficiency core or
+    /// whatever time other programs leave. Every time allowance is six times as long, so that a
+    /// slow run is not taken for a stuck one and held against the Document. Memory is the same.
+    pub fn in_background(self) -> Limits {
+        const SLOWDOWN: u64 = 6;
+        Limits {
+            memory_bytes: self.memory_bytes,
+            cpu_seconds: self.cpu_seconds.saturating_mul(SLOWDOWN),
+            wall_seconds: self.wall_seconds.saturating_mul(SLOWDOWN),
+            per_page_seconds: self.per_page_seconds.saturating_mul(SLOWDOWN),
+            per_page_cpu_seconds: self.per_page_cpu_seconds.saturating_mul(SLOWDOWN),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -139,6 +153,9 @@ pub struct Request {
     pub pages: Option<Vec<u32>>,
     pub limits: Limits,
     pub pdf_length: u64,
+    /// Nobody asked for this work: the helper lowers its own priority before starting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     /// The PDF's password, when the reader gave one. Never anywhere but this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<Password>,

@@ -1,7 +1,7 @@
 import { awaitAbortableWork } from '../lib/abortable-work';
 import type { PdfOutlineItem, PdfSearchMatch, SearchProgress } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
-import type { AutomaticRequest } from './automatic-conversion';
+import type { AutomaticOutcome, AutomaticRequest } from './automatic-conversion';
 import type {
   DocumentContent,
   DocumentContentMetadata,
@@ -114,7 +114,9 @@ export interface DocumentQuery {
     options?: MarkdownConversionOptions & DocumentQueryOptions,
   ): Promise<MarkdownConversionOutcome | null>;
   /** The Rendition coordinator's unasked conversion of the saved file. Returns no text. */
-  convertMarkdownAutomatically(request: AutomaticRequest): Promise<void>;
+  convertMarkdownAutomatically(request: AutomaticRequest): Promise<AutomaticOutcome>;
+  /** Whether the computer is on battery, which automatic OCR waits out. */
+  onBattery(): Promise<boolean>;
   /**
    * Asks where to save, then writes the saved Document's Markdown Rendition there. A
    * Document-scoped effect like printing: it never changes settled state or the PDF.
@@ -249,8 +251,11 @@ export function createDocumentQuery({
     },
     async convertMarkdownAutomatically(request) {
       const sourceToken = runtime.saveSource;
-      if (!isCurrent() || !markdownConverter || !sourceToken) return;
-      await markdownConverter.convertAutomatically(sourceToken, request);
+      if (!isCurrent() || !markdownConverter || !sourceToken) return { waitingForPower: false };
+      return markdownConverter.convertAutomatically(sourceToken, request);
+    },
+    async onBattery() {
+      return markdownConverter ? markdownConverter.onBattery() : false;
     },
     async rememberedRecognizeAll(options = {}) {
       const sourceToken = runtime.saveSource;

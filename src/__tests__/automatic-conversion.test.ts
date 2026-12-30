@@ -10,6 +10,8 @@ interface Run {
   readonly version: string;
   readonly request: AutomaticRequest;
   finish(): Promise<void>;
+  /** Ends as on battery: the Text Layer pages are stored, the others wait. */
+  waitForPower(): Promise<void>;
   fail(error: unknown): Promise<void>;
 }
 
@@ -20,6 +22,8 @@ function setup({ enabled = true } = {}) {
   const ended: string[] = [];
   coordinator.automatic.onRunEnded((path) => ended.push(path));
   if (enabled) coordinator.automatic.setEnabled(true);
+  /** The computer's power, and how often it was asked about. */
+  const power = { onBattery: false, asked: 0 };
   const show = (path: string | null, version = '1') =>
     coordinator.automatic.setActiveDocument(
       path === null
@@ -27,8 +31,12 @@ function setup({ enabled = true } = {}) {
         : {
             documentPath: path,
             version,
+            onBattery: async () => {
+              power.asked += 1;
+              return power.onBattery;
+            },
             convert: (request) =>
-              new Promise<void>((resolve, reject) => {
+              new Promise((resolve, reject) => {
                 const settle = async (end: () => void) => {
                   end();
                   await vi.advanceTimersByTimeAsync(0);
@@ -37,7 +45,11 @@ function setup({ enabled = true } = {}) {
                   path,
                   version,
                   request,
-                  finish: () => settle(resolve),
+                  finish: () => settle(() => resolve({ waitingForPower: false })),
+                  waitForPower: () => {
+                    power.onBattery = true;
+                    return settle(() => resolve({ waitingForPower: true }));
+                  },
                   fail: (error) => settle(() => reject(error)),
                 });
               }),
@@ -50,7 +62,7 @@ function setup({ enabled = true } = {}) {
     if (!found) throw new Error(`no automatic run ${index}`);
     return found;
   };
-  return { coordinator, runs, ended, show, wait, started, run };
+  return { coordinator, runs, ended, show, wait, started, run, power };
 }
 
 /** A reader's export or conversion that runs until told to end. */
@@ -262,5 +274,90 @@ describe('automatic conversion', () => {
     show('/b.pdf');
     await wait();
     expect(started()).toEqual(['/a.pdf', '/b.pdf', '/a.pdf', '/b.pdf']);
+  });
+});
+
+describe('automatic OCR on battery', () => {
+  const minute = 60_000;
+
+  it('is not done: it runs again once power is connected', async () => {
+    const { show, wait, started, run, power, ended } = setup();
+    show('/a.pdf');
+    await wait();
+    await run().waitForPower();
+    // Text Layer pages were stored.
+    expect(ended).toEqual(['/a.pdf']);
+    show('/a.pdf');
+    await wait(5 * minute);
+    expect(started()).toEqual(['/a.pdf']);
+
+    power.onBattery = false;
+    await wait(30_000);
+    expect(started()).toEqual(['/a.pdf', '/a.pdf']);
+    await run().finish();
+    const asked = power.asked;
+    await wait(5 * minute);
+    expect(started()).toHaveLength(2);
+    expect(power.asked).toBe(asked);
+  });
+
+  it('asks about the power only every half minute, and only while something waits', async () => {
+    const { show, wait, run, power } = setup();
+    show('/a.pdf');
+    await wait(5 * minute);
+    expect(power.asked).toBe(0);
+    await run().waitForPower();
+    await wait(2 * minute);
+    expect(power.asked).toBe(4);
+  });
+
+  it.each([
+    [
+      'the setting is turned off',
+      (c: ReturnType<typeof createRenditionCoordinator>) => c.automatic.setEnabled(false),
+    ],
+    [
+      'the Document is closed',
+      (c: ReturnType<typeof createRenditionCoordinator>) => c.documentsChanged([]),
+    ],
+    ['Monight quits', (c: ReturnType<typeof createRenditionCoordinator>) => void c.cancelAll()],
+    [
+      'the reader asks for work of their own',
+      (c: ReturnType<typeof createRenditionCoordinator>) => void readerJob(c),
+    ],
+  ])('stops watching the power when %s', async (_, stop) => {
+    const { coordinator, show, wait, run, power } = setup();
+    show('/a.pdf');
+    await wait();
+    await run().waitForPower();
+    stop(coordinator);
+    await wait(5 * minute);
+    expect(power.asked).toBe(0);
+  });
+
+  it('converts another Document the reader turns to, and looks at this one again on return', async () => {
+    const { show, wait, started, run, power } = setup();
+    show('/a.pdf');
+    await wait();
+    await run().waitForPower();
+    show('/b.pdf');
+    await wait();
+    expect(started()).toEqual(['/a.pdf', '/b.pdf']);
+    await run().finish();
+    await wait(5 * minute);
+    expect(power.asked).toBe(0);
+    show('/a.pdf');
+    await wait();
+    expect(started()).toEqual(['/a.pdf', '/b.pdf', '/a.pdf']);
+  });
+
+  it('converts a newly saved version at once, for its Text Layer pages', async () => {
+    const { show, wait, started, run } = setup();
+    show('/a.pdf', '1');
+    await wait();
+    await run().waitForPower();
+    show('/a.pdf', '2');
+    expect(started()).toHaveLength(2);
+    expect(run().version).toBe('2');
   });
 });
