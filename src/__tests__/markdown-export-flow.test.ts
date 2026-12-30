@@ -259,7 +259,7 @@ describe('Export as Markdown flow', () => {
   });
 
   it('reports an empty result when nothing needs checking', async () => {
-    const { flow, exportCalls, checks, notices } = setup();
+    const { flow, exportCalls, notices } = setup();
     const running = flow.start();
     await settle();
     exportCalls[0]?.resolve({
