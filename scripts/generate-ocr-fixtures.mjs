@@ -33,15 +33,22 @@ const STYLE = `
 `;
 
 async function raster(browser, body, { skew = 0 } = {}) {
-  const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1 });
-  await page.setContent(`<style>${STYLE}</style><div id="sheet"><div id="content" style="transform: rotate(${skew}deg)">${body}</div></div>`);
+  const page = await browser.newPage({
+    viewport: { width: WIDTH, height: HEIGHT },
+    deviceScaleFactor: 1,
+  });
+  await page.setContent(
+    `<style>${STYLE}</style><div id="sheet"><div id="content" style="transform: rotate(${skew}deg)">${body}</div></div>`,
+  );
   const jpeg = await page.locator('#sheet').screenshot({ type: 'jpeg', quality: 55 });
   await page.close();
   return jpeg;
 }
 
 function pdf(objects) {
-  const chunks = [Buffer.from('%PDF-1.4\n% Monight OCR fixture; generated file, do not edit.\n', 'latin1')];
+  const chunks = [
+    Buffer.from('%PDF-1.4\n% Monight OCR fixture; generated file, do not edit.\n', 'latin1'),
+  ];
   const offsets = [];
   let length = chunks[0].length;
   for (const [index, object] of objects.entries()) {
@@ -98,7 +105,10 @@ function scannedDocument(pages) {
       extra.push(
         rawStream(
           `/Type /XObject /Subtype /Form /BBox [0 0 ${w} ${h}] /Resources << /Font << /F1 ${font} 0 R >> >>`,
-          Buffer.from(`1 1 0.6 rg 0 0 ${w} ${h} re f 0 g BT /F1 16 Tf 6 11 Td (${page.note}) Tj ET`, 'latin1'),
+          Buffer.from(
+            `1 1 0.6 rg 0 0 ${w} ${h} re f 0 g BT /F1 16 Tf 6 11 Td (${page.note}) Tj ET`,
+            'latin1',
+          ),
         ),
         `<< /Type /Annot /Subtype /FreeText /Rect [${x} ${y} ${x + w} ${y + h}] /Contents (${page.note}) /DA (/Helv 16 Tf 0 g) /AP << /N ${appearanceNumber} 0 R >> /F 4 >>`,
       );
@@ -165,8 +175,8 @@ const structureBody = `
   <p>Total 12*3_4 [ref]</p>
   <p>---</p>`;
 
-const shapesBody = `<div style="position:absolute;left:100px;top:120px;width:500px;height:500px;border-radius:250px;background:linear-gradient(135deg,#223,#9ab)"></div>
-  <div style="position:absolute;left:300px;top:700px;width:450px;height:260px;background:#678"></div>`;
+const shapesBody = `<div style="position:absolute;left:120px;top:140px;width:420px;height:420px;border-radius:210px;background:#4a6a8a"></div>
+  <div style="position:absolute;left:320px;top:700px;width:450px;height:260px;background:#a67c52"></div>`;
 
 const plainBody = `
   <p>Fresh scanned sentence about lanterns.</p>

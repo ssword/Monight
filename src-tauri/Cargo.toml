@@ -5,7 +5,7 @@ publish = false
 description = "Monight (墨页) - A modern PDF reader"
 authors = ["Monight Team"]
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.95"
 default-run = "monight"
 
 [lib]
@@ -45,7 +45,7 @@ lopdf = { version = "0.42.0", default-features = false }
 sha2 = "0.10"
 percent-encoding = "2"
 # Pinned exactly: updating it is how conversion flaws get fixed (ADR 0007).
-pdf-inspector = { version = "=1.27.2", default-features = false }
+pdf-inspector = { version = "=1.27.2", default-features = false, features = ["ocr"] }
 # The version pdf-inspector itself uses, so the helper can read the copy permission.
 lopdf-helper = { package = "lopdf", version = "=0.45.0", default-features = false }
 

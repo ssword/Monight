@@ -5,12 +5,18 @@
 //! Everything arrives on stdin: no path, password or document content is ever on the
 //! command line. Output is only protocol events; diagnostics are not written.
 
+#[path = "../ocr_lines.rs"]
+mod ocr_lines;
+#[allow(dead_code)]
+#[path = "../ocr_runtime.rs"]
+mod ocr_runtime;
 #[allow(dead_code)]
 #[path = "../markdown_protocol.rs"]
 mod protocol;
 
 use protocol::{
-    Event, Mode, PageSource, PageStatus, Refusal, RenditionPage, Request, PROTOCOL_VERSION,
+    Event, Mode, OcrIdentity, PageSource, PageStatus, Refusal, RenditionPage, Request,
+    PROTOCOL_VERSION,
 };
 use std::io::{BufRead, Read, Write};
 
@@ -70,41 +76,87 @@ fn run() -> Result<(), i32> {
     Ok(())
 }
 
+/// Bumped whenever a change to how recognized pages are rendered, laid out in lines or
+/// escaped would alter a page's text, so stored Recognized Text is converted again.
+const OCR_HANDLING: u32 = 1;
+
+fn ocr_identity() -> Option<OcrIdentity> {
+    Some(OcrIdentity {
+        model: ocr::model_name(),
+        handling: OCR_HANDLING,
+    })
+}
+
 fn convert(request: &Request, pdf: &[u8]) {
-    let Mode::TextLayer = request.mode;
     let page_count = match inspect(pdf) {
         Ok(count) => count,
         Err(reason) => {
-            emit(&Event::Refused { reason });
+            emit(&Event::Refused {
+                reason,
+                detail: None,
+            });
             return;
         }
     };
     emit(&Event::Document {
         page_count,
         converter: CONVERTER.to_string(),
+        ocr: match request.mode {
+            Mode::TextLayer => None,
+            Mode::Auto | Mode::RecognizeAll => ocr_identity(),
+        },
     });
     let zero_based: Option<Vec<u32>> = request
         .pages
         .as_ref()
         .map(|pages| pages.iter().filter(|p| **p >= 1).map(|p| p - 1).collect());
     let result = pdf_inspector::extract_pages_markdown_mem(pdf, zero_based.as_deref());
-    match result {
-        Ok(result) => {
-            for page in result.pages {
-                emit(&Event::Page(rendition_page(page)));
-            }
-            emit(&Event::Done);
-        }
-        Err(_) => emit(&Event::Refused {
+    let Ok(result) = result else {
+        emit(&Event::Refused {
             reason: Refusal::Unreadable,
-        }),
+            detail: None,
+        });
+        return;
+    };
+    // The engine loads when the first page that needs it comes up, never before.
+    let mut recognizer = ocr::Recognizer::default();
+    for page in result.pages {
+        let number = page.page + 1;
+        let recognize = match request.mode {
+            Mode::TextLayer => false,
+            Mode::Auto => page.needs_ocr,
+            Mode::RecognizeAll => true,
+        };
+        let rendition = if recognize {
+            match recognizer.recognize(pdf, number) {
+                Ok(recognized) => recognized,
+                Err(ocr::Failure::Unavailable(detail)) => {
+                    emit(&Event::Refused {
+                        reason: Refusal::OcrUnavailable,
+                        detail: Some(detail),
+                    });
+                    return;
+                }
+                Err(ocr::Failure::Page) => RenditionPage {
+                    page: number,
+                    status: PageStatus::Failed,
+                    markdown: String::new(),
+                    source: None,
+                    confidence: None,
+                },
+            }
+        } else {
+            text_layer_page(page)
+        };
+        emit(&Event::Page(rendition));
     }
+    emit(&Event::Done);
 }
 
-fn rendition_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
+fn text_layer_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
     let number = page.page + 1;
     if page.needs_ocr {
-        // Recognition arrives with OCR; until then the page is marked not converted.
+        // Text-layer-only mode: the page is marked not converted.
         return RenditionPage {
             page: number,
             status: PageStatus::NotConverted,
@@ -139,6 +191,159 @@ fn inspect(pdf: &[u8]) -> Result<u32, Refusal> {
         }
     }
     Ok(document.get_pages().len() as u32)
+}
+
+/// Recognition: PDFium renders a page without Annotations, the engine reads it, and the lines
+/// are built from the spans' boxes. Nothing here touches the network: the engine files come
+/// from the app's own resources and the crate's downloader is not compiled in.
+mod ocr {
+    use super::ocr_lines::{page_markdown, Span};
+    use super::ocr_runtime;
+    use super::protocol::{PageSource, PageStatus, RenditionPage};
+    use pdf_inspector::vision::{
+        run_ocr_pages, ModelDownloadPolicy, ModelStore, OarOcrEngine, OcrMode, OcrOptions, OcrPage,
+        OcrRun, PdfiumRenderer, RenderOptions, PP_OCR_V6_SMALL,
+    };
+
+    /// Pages are rendered at 200 dpi: 150 lost a line of small print in the quality trial.
+    const RENDER_DPI: f32 = 200.0;
+    /// Below this mean confidence a page holds no text, only noise from a blank page or a
+    /// picture (the trial measured 0.13). It is not a failed page and not a doubtful one.
+    const NO_TEXT_BELOW: f32 = 0.3;
+    /// A picture can make the engine read a stray character or two with middling confidence.
+    /// A sure page number alone still counts as text.
+    const STRAY_MARK_CHARACTERS: usize = 3;
+    const STRAY_MARK_BELOW: f32 = 0.6;
+
+    #[cfg(debug_assertions)]
+    pub static WITHOUT_RUNTIME: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    pub fn model_name() -> String {
+        format!("{} {}", PP_OCR_V6_SMALL.id, PP_OCR_V6_SMALL.revision)
+    }
+
+    pub enum Failure {
+        /// The engine files are missing or damaged: the installation is broken.
+        Unavailable(String),
+        /// This page could not be rendered or read; the others may be fine.
+        Page,
+    }
+
+    struct Loaded {
+        renderer: PdfiumRenderer,
+        engine: OarOcrEngine,
+        options: OcrOptions,
+    }
+
+    #[derive(Default)]
+    pub struct Recognizer {
+        loaded: Option<Loaded>,
+    }
+
+    impl Recognizer {
+        fn load() -> Result<Loaded, String> {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            // Debug builds only: ignore this checkout's folders (see `test_hooks`).
+            #[cfg(debug_assertions)]
+            let files = if WITHOUT_RUNTIME.load(std::sync::atomic::Ordering::SeqCst) {
+                ocr_runtime::locate_installed(&exe)?
+            } else {
+                ocr_runtime::locate(&exe)?
+            };
+            #[cfg(not(debug_assertions))]
+            let files = ocr_runtime::locate(&exe)?;
+            // The engine reads the ONNX Runtime location from this variable. It is set to the
+            // bundled copy here, so nothing inherited can point it elsewhere.
+            std::env::set_var("ORT_DYLIB_PATH", &files.onnx);
+            let store = ModelStore::new(&files.models).override_root(&files.models);
+            let models = store.resolve(&PP_OCR_V6_SMALL).map_err(|e| {
+                format!(
+                    "the text recognition models are damaged ({e}); {}",
+                    if cfg!(debug_assertions) {
+                        format!(
+                            "delete src-tauri/ocr-runtime and run `{}`",
+                            ocr_runtime::FETCH_COMMAND
+                        )
+                    } else {
+                        "reinstall Monight".to_string()
+                    }
+                )
+            })?;
+            let renderer = PdfiumRenderer::load_from_path(&files.pdfium)
+                .map_err(|e| format!("PDFium could not be loaded: {e}"))?;
+            let engine = OarOcrEngine::from_models(&models)
+                .map_err(|e| format!("the text recognition engine could not start: {e}"))?;
+            let options = OcrOptions::new()
+                .mode(OcrMode::Force)
+                .model_directory(&files.models)
+                .model_downloads(ModelDownloadPolicy::Offline);
+            Ok(Loaded {
+                renderer,
+                engine,
+                options,
+            })
+        }
+
+        pub fn recognize(&mut self, pdf: &[u8], page: u32) -> Result<RenditionPage, Failure> {
+            if self.loaded.is_none() {
+                self.loaded = Some(Self::load().map_err(Failure::Unavailable)?);
+            }
+            let loaded = self.loaded.as_ref().expect("loaded above");
+            // The place to retry a low-confidence page in the other three orientations:
+            // wrap this call, keep the best of four results.
+            let recognized = recognize_upright(loaded, pdf, page).map_err(|_| Failure::Page)?;
+            let spans: Vec<Span> = recognized
+                .spans
+                .iter()
+                .map(|span| Span {
+                    text: span.text.clone(),
+                    corners: span.polygon.points.map(|p| (p.x, p.y)),
+                })
+                .collect();
+            let characters: usize = spans.iter().map(|s| s.text.trim().chars().count()).sum();
+            let confidence = recognized.mean_confidence.filter(|c| {
+                *c >= NO_TEXT_BELOW
+                    && (characters > STRAY_MARK_CHARACTERS || *c >= STRAY_MARK_BELOW)
+            });
+            let has_text = confidence.is_some() && characters > 0;
+            Ok(RenditionPage {
+                page,
+                status: PageStatus::Converted,
+                markdown: if has_text {
+                    page_markdown(&spans)
+                } else {
+                    String::new()
+                },
+                source: Some(PageSource::RecognizedText),
+                confidence: if has_text { confidence } else { None },
+            })
+        }
+    }
+
+    fn recognize_upright(loaded: &Loaded, pdf: &[u8], page: u32) -> Result<OcrPage, ()> {
+        // Annotations are the reader's notes or someone else's, not the Document's text.
+        let render = RenderOptions::new()
+            .dpi(RENDER_DPI)
+            .annotations(false)
+            .form_fields(false)
+            .max_output_bytes_per_page(96 * 1024 * 1024);
+        let run: OcrRun = run_ocr_pages(
+            &loaded.renderer,
+            &loaded.engine,
+            pdf,
+            &[page],
+            None,
+            &render,
+            &loaded.options,
+        )
+        .map_err(|_| ())?;
+        run.pages
+            .into_iter()
+            .next()
+            .map(|routed| routed.ocr)
+            .ok_or(())
+    }
 }
 
 mod sandbox {
@@ -209,6 +414,9 @@ mod test_hooks {
     pub fn run(hook: &str) {
         match hook {
             "abort" => std::process::abort(),
+            "withoutRuntime" => {
+                super::ocr::WITHOUT_RUNTIME.store(true, std::sync::atomic::Ordering::SeqCst)
+            }
             "spin" => loop {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             },
