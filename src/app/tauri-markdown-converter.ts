@@ -62,18 +62,18 @@ export function createTauriMarkdownConverter(
   /** Runs a native conversion under an id that lets an abort reach it, and nothing else. */
   const identified = async <T>(
     signal: AbortSignal | undefined,
-    run: (exportId: string) => Promise<T>,
+    run: (conversionId: string) => Promise<T>,
   ): Promise<T> => {
     if (signal?.aborted) throw new MarkdownConversionError('cancelled', CANCELLED);
     started += 1;
-    const exportId = `export-${started}`;
+    const conversionId = `conversion-${started}`;
     // A cancel is kept by native even if it arrives before the conversion does.
     const cancel = () => {
-      void invokeCommand('cancel_markdown_export', { exportId }).catch(() => undefined);
+      void invokeCommand('cancel_markdown_conversion', { conversionId }).catch(() => undefined);
     };
     signal?.addEventListener('abort', cancel, { once: true });
     try {
-      return await run(exportId);
+      return await run(conversionId);
     } finally {
       signal?.removeEventListener('abort', cancel);
     }
@@ -84,13 +84,13 @@ export function createTauriMarkdownConverter(
       signal,
       onProgress,
     }: { readonly signal?: AbortSignal; readonly onProgress?: (done: number) => void },
-    run: (running: { exportId: string; onProgress: ProgressChannel }) => Promise<T>,
+    run: (running: { conversionId: string; onProgress: ProgressChannel }) => Promise<T>,
   ): Promise<T> =>
-    identified(signal, async (exportId) => {
+    identified(signal, async (conversionId) => {
       const channel = createChannel();
       channel.onmessage = (message) => onProgress?.(message.done);
       try {
-        return await run({ exportId, onProgress: channel });
+        return await run({ conversionId, onProgress: channel });
       } finally {
         channel.onmessage = () => undefined;
       }
@@ -118,9 +118,9 @@ export function createTauriMarkdownConverter(
       call<MarkdownMissingPages>('markdown_missing_pages', { sourceToken }),
     recognizeAll: (sourceToken) => call<boolean>('markdown_recognize_all', { sourceToken }),
     convertAutomatically: (sourceToken, { firstPages, signal, pause }) =>
-      identified(signal, async (exportId) => {
+      identified(signal, async (conversionId) => {
         const stopAfterPage = () => {
-          void invokeCommand('pause_markdown_conversion', { exportId }).catch(() => undefined);
+          void invokeCommand('pause_markdown_conversion', { conversionId }).catch(() => undefined);
         };
         pause.addEventListener('abort', stopAfterPage, { once: true });
         // Paused before it began: native keeps that for this id.
@@ -129,7 +129,7 @@ export function createTauriMarkdownConverter(
           return await call<AutomaticOutcome>('convert_markdown_automatically', {
             sourceToken,
             firstPages,
-            exportId,
+            conversionId,
           });
         } finally {
           pause.removeEventListener('abort', stopAfterPage);

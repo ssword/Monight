@@ -332,7 +332,7 @@ pub fn run() {
         .manage(pdf_save::PdfSave::default())
         .manage(recovery_drafts::RecoveryDrafts::default())
         .manage(markdown_commands::MarkdownDestinations::default())
-        .manage(markdown_commands::MarkdownExports::default())
+        .manage(markdown_commands::MarkdownConversions::default())
         .manage(markdown_rendition::FingerprintCache::default())
         .invoke_handler(tauri::generate_handler![
             commands::inspect_recovery_draft,
@@ -366,7 +366,7 @@ pub fn run() {
             markdown_commands::clear_stored_text,
             markdown_commands::export_markdown,
             markdown_commands::check_markdown_source,
-            markdown_commands::cancel_markdown_export,
+            markdown_commands::cancel_markdown_conversion,
             markdown_commands::markdown_missing_pages,
             markdown_commands::markdown_recognize_all,
             markdown_commands::convert_markdown_pages,
@@ -445,7 +445,7 @@ pub fn run() {
         }
         // No helper outlives the app and no export leaves a partial file behind.
         tauri::RunEvent::Exit => {
-            app.state::<markdown_commands::MarkdownExports>()
+            app.state::<markdown_commands::MarkdownConversions>()
                 .cancel_all_and_wait(std::time::Duration::from_secs(2));
         }
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]

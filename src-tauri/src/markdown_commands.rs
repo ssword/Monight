@@ -265,15 +265,12 @@ pub async fn markdown_missing_pages(
     writer: State<'_, crate::pdf_save::PdfSave>,
     source_token: String,
 ) -> Result<MarkdownMissingPages, ConvertError> {
-    static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let document = saved_document(&window, &writer, &source_token)?;
     let app = window.app_handle().clone();
     document
         .convert(move |converter, pdf| {
-            // Registered so that quitting stops its helper too.
-            let id = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let exports = app.state::<MarkdownExports>();
-            let running = exports.begin(&format!("check-{id}"));
+            let conversions = app.state::<MarkdownConversions>();
+            let running = conversions.begin_unnamed();
             let missing = converter
                 .check_missing_pages(pdf, &Control::new(running.token.clone()))?
                 .ok_or(ConvertError::Crashed)?;
@@ -294,40 +291,37 @@ pub async fn markdown_recognize_all(
     writer: State<'_, crate::pdf_save::PdfSave>,
     source_token: String,
 ) -> Result<bool, ConvertError> {
-    static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let document = saved_document(&window, &writer, &source_token)?;
     let app = window.app_handle().clone();
     document
         .convert(move |converter, pdf| {
-            // Registered so that quitting stops its helper too.
-            let id = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let exports = app.state::<MarkdownExports>();
-            let running = exports.begin(&format!("choice-{id}"));
+            let conversions = app.state::<MarkdownConversions>();
+            let running = conversions.begin_unnamed();
             converter.remembered_recognize_all(pdf, &Control::new(running.token.clone()))
         })
         .await
 }
 
 /// Converts and stores the saved Document's pages that aren't stored yet (`pages`: only among
-/// these), writing no file and returning no text. Stopped by `cancel_markdown_export` with
-/// `export_id`; finished pages are kept.
+/// these), writing no file and returning no text. Stopped by `cancel_markdown_conversion` with
+/// `conversion_id`; finished pages are kept.
 #[command]
 pub async fn convert_markdown_pages(
     window: tauri::WebviewWindow,
     writer: State<'_, crate::pdf_save::PdfSave>,
     source_token: String,
     pages: Option<Vec<u32>>,
-    export_id: String,
-    on_progress: tauri::ipc::Channel<MarkdownExportProgress>,
+    conversion_id: String,
+    on_progress: tauri::ipc::Channel<MarkdownConversionProgress>,
 ) -> Result<StoredPages, ConvertError> {
     let document = saved_document(&window, &writer, &source_token)?;
     let app = window.app_handle().clone();
     document
         .convert(move |converter, pdf| {
-            let exports = app.state::<MarkdownExports>();
-            let running = exports.begin(&export_id);
+            let conversions = app.state::<MarkdownConversions>();
+            let running = conversions.begin(&conversion_id);
             let control = Control::new(running.token.clone()).on_progress(|done| {
-                let _ = on_progress.send(MarkdownExportProgress { done });
+                let _ = on_progress.send(MarkdownConversionProgress { done });
             });
             converter.store_pages(pdf, pages.as_deref(), Limits::TEXT_LAYER, &control)
         })
@@ -343,7 +337,7 @@ pub struct AutomaticMarkdownOutcome {
 /// Converts and stores what is missing of the saved Document's first `first_pages` pages
 /// without the reader asking (ADR 0007), writing no file and returning no text. Pages and
 /// Documents that failed before are left alone. It runs at low priority, and on battery leaves
-/// the pages that need OCR. Stopped at once by `cancel_markdown_export`, or after the page in
+/// the pages that need OCR. Stopped at once by `cancel_markdown_conversion`, or after the page in
 /// progress by `pause_markdown_conversion`.
 #[command]
 pub async fn convert_markdown_automatically(
@@ -351,14 +345,14 @@ pub async fn convert_markdown_automatically(
     writer: State<'_, crate::pdf_save::PdfSave>,
     source_token: String,
     first_pages: u32,
-    export_id: String,
+    conversion_id: String,
 ) -> Result<AutomaticMarkdownOutcome, ConvertError> {
     let document = saved_document(&window, &writer, &source_token)?;
     let app = window.app_handle().clone();
     document
         .convert(move |converter, pdf| {
-            let exports = app.state::<MarkdownExports>();
-            let running = exports.begin(&export_id);
+            let conversions = app.state::<MarkdownConversions>();
+            let running = conversions.begin(&conversion_id);
             converter
                 .store_automatically(
                     pdf,
@@ -385,74 +379,83 @@ pub async fn computer_on_battery(window: tauri::WebviewWindow) -> Result<bool, S
 #[command]
 pub fn pause_markdown_conversion(
     window: tauri::WebviewWindow,
-    exports: State<'_, MarkdownExports>,
-    export_id: String,
+    conversions: State<'_, MarkdownConversions>,
+    conversion_id: String,
 ) -> Result<(), String> {
     require_main_reader(&window)?;
-    exports.pause(&export_id);
+    conversions.pause(&conversion_id);
     Ok(())
 }
 
-/// Exports that are running, so the reader (or quitting) can stop them by id.
+/// Conversions that are running, so the reader (or quitting) can stop them by id.
 #[derive(Default)]
-pub struct MarkdownExports {
-    state: std::sync::Mutex<ExportRegistry>,
+pub struct MarkdownConversions {
+    state: std::sync::Mutex<ConversionRegistry>,
     finished_signal: std::sync::Condvar,
+    unnamed: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
-struct ExportRegistry {
+struct ConversionRegistry {
     running: std::collections::HashMap<String, CancelToken>,
-    /// Cancels that arrived before their export registered.
+    /// Cancels that arrived before their conversion registered.
     early: std::collections::HashMap<String, CancelToken>,
-    /// The last few exports that ended, so a late cancel is told it came too late and
+    /// The last few conversions that ended, so a late cancel is told it came too late and
     /// leaves nothing behind.
     ended: std::collections::VecDeque<String>,
 }
 
-const REMEMBERED_ENDED_EXPORTS: usize = 64;
+const REMEMBERED_ENDED_CONVERSIONS: usize = 64;
 
-/// Removes the export from the registry when it ends, however it ends.
-pub struct RunningExport<'a> {
-    exports: &'a MarkdownExports,
+/// Removes the conversion from the registry when it ends, however it ends.
+pub struct RunningConversion<'a> {
+    conversions: &'a MarkdownConversions,
     id: String,
     pub token: CancelToken,
 }
 
-impl Drop for RunningExport<'_> {
+impl Drop for RunningConversion<'_> {
     fn drop(&mut self) {
-        let mut state = self.exports.lock();
+        let mut state = self.conversions.lock();
         state.running.remove(&self.id);
-        if state.ended.len() >= REMEMBERED_ENDED_EXPORTS {
+        if state.ended.len() >= REMEMBERED_ENDED_CONVERSIONS {
             state.ended.pop_front();
         }
         state.ended.push_back(self.id.clone());
         drop(state);
-        self.exports.finished_signal.notify_all();
+        self.conversions.finished_signal.notify_all();
     }
 }
 
-impl MarkdownExports {
-    fn lock(&self) -> std::sync::MutexGuard<'_, ExportRegistry> {
+impl MarkdownConversions {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ConversionRegistry> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Registers an export. A cancel that arrived first is honoured: the token is already
+    /// Registers a conversion. A cancel that arrived first is honoured: the token is already
     /// cancelled.
-    pub fn begin(&self, id: &str) -> RunningExport<'_> {
+    pub fn begin(&self, id: &str) -> RunningConversion<'_> {
         let mut state = self.lock();
         let token = state.early.remove(id).unwrap_or_default();
         state.running.insert(id.to_string(), token.clone());
-        RunningExport {
-            exports: self,
+        RunningConversion {
+            conversions: self,
             id: id.to_string(),
             token,
         }
     }
 
-    /// True when the export will stop, false when it had already ended or published its
-    /// file. A cancel for an export that has not registered yet is kept for it; one for an
-    /// export that already ended is forgotten.
+    /// Registers a conversion the webview has no id for, so that quitting stops its helper too.
+    pub fn begin_unnamed(&self) -> RunningConversion<'_> {
+        let number = self
+            .unnamed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.begin(&format!("native-{number}"))
+    }
+
+    /// True when the conversion will stop, false when it had already ended or published its
+    /// file. A cancel for a conversion that has not registered yet is kept for it; one for a
+    /// conversion that already ended is forgotten.
     pub fn cancel(&self, id: &str) -> bool {
         let mut state = self.lock();
         if let Some(token) = state.running.get(id) {
@@ -479,7 +482,7 @@ impl MarkdownExports {
         }
     }
 
-    /// Stops every export and waits (briefly) for them to clean up, so quitting leaves no
+    /// Stops every conversion and waits (briefly) for them to clean up, so quitting leaves no
     /// helper and no partial file behind.
     pub fn cancel_all_and_wait(&self, timeout: std::time::Duration) {
         let mut state = self.lock();
@@ -502,20 +505,20 @@ impl MarkdownExports {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MarkdownExportProgress {
+pub struct MarkdownConversionProgress {
     pub done: u32,
 }
 
-/// Stops a running export. Resolves true when it will write nothing, false when the file
+/// Stops a running conversion. Resolves true when it will write nothing, false when the file
 /// had already been published.
 #[command]
-pub fn cancel_markdown_export(
+pub fn cancel_markdown_conversion(
     window: tauri::WebviewWindow,
-    exports: State<'_, MarkdownExports>,
-    export_id: String,
+    conversions: State<'_, MarkdownConversions>,
+    conversion_id: String,
 ) -> Result<bool, String> {
     require_main_reader(&window)?;
-    Ok(exports.cancel(&export_id))
+    Ok(conversions.cancel(&conversion_id))
 }
 
 /// Converts the saved Document and writes the `.md` file the destination token names,
@@ -528,10 +531,10 @@ pub async fn export_markdown(
     source_token: String,
     destination_token: String,
     pages: Option<Vec<u32>>,
-    export_id: String,
+    conversion_id: String,
     password: Option<String>,
     recognize_all: Option<bool>,
-    on_progress: tauri::ipc::Channel<MarkdownExportProgress>,
+    on_progress: tauri::ipc::Channel<MarkdownConversionProgress>,
 ) -> Result<ExportOutcome, ConvertError> {
     let document = saved_document(&window, &writer, &source_token)?;
     let destination = destinations
@@ -540,10 +543,10 @@ pub async fn export_markdown(
     let app = window.app_handle().clone();
     document
         .convert(move |converter, pdf| {
-            let exports = app.state::<MarkdownExports>();
-            let running = exports.begin(&export_id);
+            let conversions = app.state::<MarkdownConversions>();
+            let running = conversions.begin(&conversion_id);
             let mut control = Control::new(running.token.clone()).on_progress(|done| {
-                let _ = on_progress.send(MarkdownExportProgress { done });
+                let _ = on_progress.send(MarkdownConversionProgress { done });
             });
             if let Some(password) = password {
                 control = control.with_password(Password::new(password));
@@ -580,7 +583,7 @@ mod tests {
             assert!(require_main_reader_label(label).is_err(), "{label}");
         }
         assert!(require_main_reader_label("main").is_ok());
-        // Every command that converts, exports or reads Markdown checks for the main reader.
+        // Every command that converts, conversions or reads Markdown checks for the main reader.
         let source = include_str!("markdown_commands.rs");
         let mut checked = 0;
         for command in source.split(concat!("#[com", "mand]")).skip(1) {
@@ -617,75 +620,79 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_that_arrives_before_the_export_registers_still_stops_it() {
-        let exports = MarkdownExports::default();
-        assert!(exports.cancel("export-1"));
-        let running = exports.begin("export-1");
+    fn a_cancel_that_arrives_before_the_conversion_registers_still_stops_it() {
+        let conversions = MarkdownConversions::default();
+        assert!(conversions.cancel("conversion-1"));
+        let running = conversions.begin("conversion-1");
         assert!(running.token.is_cancelled());
     }
 
     #[test]
     fn a_pause_reaches_a_conversion_whether_it_has_registered_yet_or_not() {
-        let exports = MarkdownExports::default();
-        exports.pause("export-1");
-        assert!(exports.begin("export-1").token.stops_after_page());
+        let conversions = MarkdownConversions::default();
+        conversions.pause("conversion-1");
+        assert!(conversions.begin("conversion-1").token.stops_after_page());
 
-        let running = exports.begin("export-2");
-        exports.pause("export-2");
+        let running = conversions.begin("conversion-2");
+        conversions.pause("conversion-2");
         assert!(running.token.stops_after_page());
         assert!(!running.token.is_cancelled());
         drop(running);
-        exports.pause("export-2");
-        assert!(exports.lock().early.is_empty());
+        conversions.pause("conversion-2");
+        assert!(conversions.lock().early.is_empty());
     }
 
     #[test]
-    fn a_cancel_that_arrives_after_the_export_ended_leaves_no_entry_and_quitting_does_not_wait() {
-        let exports = MarkdownExports::default();
-        drop(exports.begin("export-1"));
-        assert!(!exports.cancel("export-1"), "too late to stop anything");
+    fn a_cancel_that_arrives_after_the_conversion_ended_leaves_no_entry_and_quitting_does_not_wait()
+    {
+        let conversions = MarkdownConversions::default();
+        drop(conversions.begin("conversion-1"));
+        assert!(
+            !conversions.cancel("conversion-1"),
+            "too late to stop anything"
+        );
         {
-            let state = exports.lock();
+            let state = conversions.lock();
             assert!(state.running.is_empty());
             assert!(
                 state.early.is_empty(),
-                "no entry was created for the ended export"
+                "no entry was created for the ended conversion"
             );
         }
         let started = std::time::Instant::now();
-        exports.cancel_all_and_wait(std::time::Duration::from_secs(5));
+        conversions.cancel_all_and_wait(std::time::Duration::from_secs(5));
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
-    fn a_cancel_for_an_export_that_never_registers_does_not_make_quitting_wait() {
-        let exports = MarkdownExports::default();
-        assert!(exports.cancel("export-9"));
+    fn a_cancel_for_a_conversion_that_never_registers_does_not_make_quitting_wait() {
+        let conversions = MarkdownConversions::default();
+        assert!(conversions.cancel("conversion-9"));
         let started = std::time::Instant::now();
-        exports.cancel_all_and_wait(std::time::Duration::from_secs(5));
+        conversions.cancel_all_and_wait(std::time::Duration::from_secs(5));
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
-    fn a_cancel_after_the_export_published_its_file_reports_too_late() {
-        let exports = MarkdownExports::default();
-        let running = exports.begin("export-1");
+    fn a_cancel_after_the_conversion_published_its_file_reports_too_late() {
+        let conversions = MarkdownConversions::default();
+        let running = conversions.begin("conversion-1");
         assert!(running.token.commit());
-        assert!(!exports.cancel("export-1"));
+        assert!(!conversions.cancel("conversion-1"));
     }
 
     #[test]
-    fn quitting_stops_every_export_and_waits_for_them_to_finish() {
-        let exports = MarkdownExports::default();
+    fn quitting_stops_every_conversion_and_waits_for_them_to_finish() {
+        let conversions = MarkdownConversions::default();
         std::thread::scope(|scope| {
-            let running = exports.begin("export-1");
+            let running = conversions.begin("conversion-1");
             scope.spawn(move || {
                 while !running.token.is_cancelled() {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             });
-            exports.cancel_all_and_wait(std::time::Duration::from_secs(5));
-            assert!(exports.lock().running.is_empty());
+            conversions.cancel_all_and_wait(std::time::Duration::from_secs(5));
+            assert!(conversions.lock().running.is_empty());
         });
     }
 }
