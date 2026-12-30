@@ -406,7 +406,13 @@ impl Converter {
         };
         let found = &plan.found;
         if let Some(document) = &found.document {
-            store.remember_document(document, found.page_count);
+            let mut contents: Vec<(u32, &str)> = prints
+                .values()
+                .filter_map(|p| Some((p.page, p.content.as_deref()?)))
+                .collect();
+            contents.sort_unstable();
+            let contents: Vec<&str> = contents.into_iter().map(|(_, c)| c).collect();
+            store.remember_document(document, found.page_count, &contents);
         }
         let stored_pages = plan.have.len() as u32;
         if stored_pages > 0 {

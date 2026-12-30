@@ -1443,3 +1443,85 @@ fn overhead_of_fingerprinting_and_storage_on_a_long_document() {
         size / 1024
     );
 }
+
+// ---- usage, clearing and expiry (Settings) ----
+
+fn store_of(home: &std::path::Path) -> Store {
+    Store::open(home.join("store"))
+}
+
+fn size_of_files(home: &std::path::Path) -> u64 {
+    store_files(home).iter().map(|(_, b)| b.len() as u64).sum()
+}
+
+#[test]
+fn an_empty_or_missing_store_uses_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let usage = store_of(home.path()).usage();
+    assert_eq!((usage.documents, usage.bytes), (0, 0));
+}
+
+#[test]
+fn usage_counts_each_document_once_and_its_size() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    convert(&converter, &report(), None);
+    let usage = store_of(home.path()).usage();
+    assert_eq!(usage.documents, 1);
+    assert_eq!(usage.bytes, size_of_files(home.path()));
+
+    convert(&converter, &native("original"), None);
+    assert_eq!(store_of(home.path()).usage().documents, 2);
+}
+
+#[test]
+fn an_edited_document_is_still_one_document() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let original = report();
+    convert(&converter, &original, None);
+    // Editing a page gives the Document a new identity and a new record: the old one stays.
+    convert(&converter, &with_page_edited(&original, 2), None);
+    assert!(
+        store_files(home.path())
+            .iter()
+            .filter(|(p, _)| p.file_name().unwrap().to_string_lossy().starts_with("d-"))
+            .count()
+            >= 2
+    );
+    assert_eq!(store_of(home.path()).usage().documents, 1);
+}
+
+#[test]
+fn a_document_with_no_stored_pages_is_not_counted() {
+    let home = tempfile::tempdir().unwrap();
+    let store = store_of(home.path());
+    store.remember_document(&"a".repeat(64), 5, &[]);
+    let usage = store.usage();
+    assert_eq!((usage.documents, usage.bytes), (0, 0));
+}
+
+#[test]
+fn reading_usage_never_counts_as_use() {
+    let home = tempfile::tempdir().unwrap();
+    convert(&storing(home.path()), &report(), None);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 86_400);
+    for (path, _) in store_files(home.path()) {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    let before: Vec<_> = store_files(home.path())
+        .iter()
+        .map(|(p, _)| std::fs::metadata(p).unwrap().modified().unwrap())
+        .collect();
+    store_of(home.path()).usage();
+    let after: Vec<_> = store_files(home.path())
+        .iter()
+        .map(|(p, _)| std::fs::metadata(p).unwrap().modified().unwrap())
+        .collect();
+    assert_eq!(before, after);
+}

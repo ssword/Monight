@@ -68,6 +68,21 @@ struct Record {
     recognize_all: bool,
     #[serde(default)]
     page_count: u32,
+    /// The content digests of the Document's pages, so Settings can tell which stored pages
+    /// belong together. Never a name or a path.
+    #[serde(default)]
+    pages: Vec<String>,
+}
+
+/// What the store holds, for Settings. Counting never counts as using what is stored.
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Documents that have at least one stored page. An edited Document is one Document, not
+    /// one for each version of it that left a record behind.
+    pub documents: u64,
+    /// Everything the store holds on disk. Nothing, when no page is stored.
+    pub bytes: u64,
 }
 
 impl Store {
@@ -210,18 +225,32 @@ impl Store {
     }
 
     /// Notes that the Document is in use, creating its record when it has none.
-    pub fn remember_document(&self, document: &str, page_count: u32) {
+    pub fn remember_document(&self, document: &str, page_count: u32, pages: &[&str]) {
         if !is_digest(document) {
             return;
         }
         let path = self.document_path(document);
         let known = self.read_record(&path);
         match known {
-            Some(record) if record.page_count == page_count => touch(&path),
+            Some(record)
+                if record.page_count == page_count
+                    && record
+                        .pages
+                        .iter()
+                        .map(String::as_str)
+                        .eq(pages.iter().copied()) =>
+            {
+                touch(&path)
+            }
             other => {
                 let record = Record {
                     recognize_all: other.is_some_and(|r| r.recognize_all),
                     page_count,
+                    pages: pages
+                        .iter()
+                        .filter(|p| is_digest(p))
+                        .map(|p| (*p).to_owned())
+                        .collect(),
                 };
                 if let Ok(bytes) = encode(&record) {
                     let _ = crate::recovery_drafts::write_atomic(&self.root, &path, &bytes);
@@ -244,11 +273,83 @@ impl Store {
             return Err("That is not a Document identity".into());
         }
         let path = self.document_path(document);
+        let known = self.read_record(&path);
         let record = Record {
             recognize_all,
-            page_count: self.read_record(&path).map_or(0, |r| r.page_count),
+            page_count: known.as_ref().map_or(0, |r| r.page_count),
+            pages: known.map(|r| r.pages).unwrap_or_default(),
         };
         crate::recovery_drafts::write_atomic(&self.root, &path, &encode(&record)?)
+    }
+
+    /// What is stored, without reading or moving the date of any page.
+    pub fn usage(&self) -> Usage {
+        let mut contents = std::collections::HashSet::new();
+        let mut records = Vec::new();
+        let mut bytes = 0u64;
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Usage::default();
+        };
+        for entry in entries.flatten() {
+            // A link is not one of our files, and is never followed.
+            let Ok(metadata) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match owned_name(&name) {
+                Some(Owned::Page(content)) => {
+                    contents.insert(content);
+                    bytes += metadata.len();
+                }
+                Some(Owned::Record) => {
+                    bytes += metadata.len();
+                    records.push((entry.path(), name, metadata.modified().ok()));
+                }
+                None => {}
+            }
+        }
+        if contents.is_empty() {
+            return Usage::default();
+        }
+        // Newest first: a record is a version of a Document already counted when most of its
+        // stored pages are the same pages.
+        records.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        let mut counted: Vec<std::collections::HashSet<String>> = Vec::new();
+        for (path, _, _) in &records {
+            let Some(record) = self.read_record_quietly(path) else {
+                continue;
+            };
+            let stored: std::collections::HashSet<String> = record
+                .pages
+                .into_iter()
+                .filter(|p| contents.contains(p))
+                .collect();
+            if stored.is_empty() {
+                continue;
+            }
+            let version = counted
+                .iter()
+                .any(|seen| stored.intersection(seen).count() * 2 >= stored.len());
+            if !version {
+                counted.push(stored);
+            }
+        }
+        Usage {
+            documents: counted.len() as u64,
+            bytes,
+        }
+    }
+
+    /// Like `read_record`, and never deletes anything.
+    fn read_record_quietly(&self, path: &Path) -> Option<Record> {
+        let metadata = std::fs::metadata(path).ok()?;
+        (metadata.is_file() && metadata.len() <= MAX_FILE_BYTES)
+            .then(|| std::fs::read(path).ok())
+            .flatten()
+            .and_then(|bytes| decode::<Record>(&bytes))
     }
 
     fn read_record(&self, path: &Path) -> Option<Record> {
@@ -267,6 +368,28 @@ impl Store {
 /// Content and Document digests are 64 lowercase hex digits: nothing else becomes a file name.
 fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+enum Owned {
+    /// A stored page, by the content digest in its name.
+    Page(String),
+    Record,
+}
+
+/// Whether a file name is one the store gives its own files, which are the only files it ever
+/// reads, counts or deletes.
+fn owned_name(name: &str) -> Option<Owned> {
+    if let Some(rest) = name.strip_prefix("p-") {
+        let (content, kind) = rest.split_once('-')?;
+        let kind_ok = kind == "text"
+            || kind
+                .strip_prefix("ocr")
+                .is_some_and(|d| matches!(d, "0" | "90" | "180" | "270"));
+        return (is_digest(content) && kind_ok).then(|| Owned::Page(content.to_owned()));
+    }
+    name.strip_prefix("d-")
+        .filter(|d| is_digest(d))
+        .map(|_| Owned::Record)
 }
 
 /// The file: a marker, a digest of the body so damage is noticed, and the body.
