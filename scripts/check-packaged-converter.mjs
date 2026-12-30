@@ -62,6 +62,24 @@ function find(root, matches) {
   return null;
 }
 
+/**
+ * A signature with no team, like Monight's, may load only Apple's own libraries unless it carries this
+ * entitlement. A Mac with System Integrity Protection off (some CI machines) may not enforce that, so
+ * recognizing a page there does not prove it works for readers: look at the signature itself.
+ */
+function mayLoadLibraries(helper) {
+  const status = spawnSync('csrutil', ['status'], { encoding: 'utf8' });
+  console.log(status.stdout?.trim() || 'System Integrity Protection status: unknown');
+  const signature = spawnSync('codesign', ['-d', '--entitlements', '-', '--xml', helper], {
+    encoding: 'utf8',
+  });
+  if (!signature.stdout?.includes('com.apple.security.cs.disable-library-validation')) {
+    throw new Error(
+      `The packaged converter is not signed to load its libraries.\n${signature.stdout}\n${signature.stderr}`,
+    );
+  }
+}
+
 function recognize(helper) {
   const pdf = readFileSync(fixture);
   const request = {
@@ -102,6 +120,7 @@ for (const [extension, layOut] of Object.entries(unpack)) {
     layOut(bundle, folder);
     const helper = find(folder, (name) => /^monight-md-helper(\.exe)?$/.test(name));
     if (!helper) throw new Error(`${basename(bundle)} holds no monight-md-helper`);
+    if (platform === 'macos') mayLoadLibraries(helper);
     recognize(helper);
     console.log(`${basename(bundle)}: the packaged converter recognizes a scanned page.`);
   } finally {
