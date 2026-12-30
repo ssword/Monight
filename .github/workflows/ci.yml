@@ -9,6 +9,11 @@ on:
     branches:
       - master
       - develop
+    # Skip pull requests that change only documentation. One other changed file runs everything.
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.out-of-scope/**'
 
 permissions:
   contents: read
