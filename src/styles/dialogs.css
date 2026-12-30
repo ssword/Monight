@@ -105,7 +105,7 @@
 
 /* Semantic state colour — deliberately outside the brand ramp. */
 .toast-error {
-  border-color: #e2606e;
+  border-color: var(--error-line, #e2606e);
 }
 
 .toast-leaving {
@@ -159,11 +159,11 @@
 }
 
 .app-dialog .dialog-error {
-  color: #ff9aa5;
+  color: var(--error-ink, #ff9aa5);
 }
 
 .app-dialog input[aria-invalid="true"] {
-  border-color: #e2606e;
+  border-color: var(--error-line, #e2606e);
 }
 
 .visually-hidden {

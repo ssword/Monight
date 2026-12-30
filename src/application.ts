@@ -418,6 +418,7 @@ const exportAsMarkdown = createMarkdownExportFlow({
   query: (filePath) => readerActions?.query(filePath),
   requestRange: ({ pageCount, fileName, signal }) =>
     requestMarkdownExportRange({ pageCount, fileName, signal }),
+  requestPassword: ({ fileName, reason, signal }) => requestPdfPassword(fileName, reason, signal),
   notify: showToast,
 });
 

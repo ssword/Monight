@@ -35,6 +35,49 @@ impl Limits {
 pub enum Mode {
     /// Text Layer only. Pages that need OCR come back not converted.
     TextLayer,
+    /// Open the PDF and say what it is (page count, protection, copy permission) without
+    /// converting any page.
+    Inspect,
+}
+
+/// A PDF's password. It travels only in the request on the helper's stdin: the type has no
+/// `Display`, its `Debug` is redacted, and it overwrites its text when dropped, so it cannot
+/// reach a log or an error message by accident.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Password(String);
+
+impl Password {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password(<redacted>)")
+    }
+}
+
+impl Drop for Password {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+/// Overwrites a string's bytes (best effort: copies made earlier by the allocator or the
+/// JSON reader are not reachable from here).
+pub fn wipe(text: &mut String) {
+    // SAFETY: writing zero bytes keeps the string valid UTF-8.
+    for byte in unsafe { text.as_bytes_mut() } {
+        // SAFETY: `byte` is a valid, aligned reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    text.clear();
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -46,6 +89,9 @@ pub struct Request {
     pub pages: Option<Vec<u32>>,
     pub limits: Limits,
     pub pdf_length: u64,
+    /// The PDF's password, when the reader gave one. Never anywhere but this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Password>,
     /// Present only in debug builds of the helper; release builds never read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_hook: Option<String>,
@@ -82,6 +128,7 @@ pub struct RenditionPage {
 pub enum Refusal {
     CopyProhibited,
     PasswordRequired,
+    IncorrectPassword,
     Unreadable,
 }
 
@@ -92,8 +139,19 @@ pub enum Refusal {
     rename_all_fields = "camelCase"
 )]
 pub enum Event {
-    Document { page_count: u32, converter: String },
+    Document {
+        page_count: u32,
+        converter: String,
+        /// The PDF needed a password to open (an owner-only PDF that opens without one is not).
+        #[serde(default)]
+        password_protected: bool,
+        /// The PDF is encrypted at all, with or without a password to open it.
+        #[serde(default)]
+        encrypted: bool,
+    },
     Page(RenditionPage),
-    Refused { reason: Refusal },
+    Refused {
+        reason: Refusal,
+    },
     Done,
 }

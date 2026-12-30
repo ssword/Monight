@@ -29,7 +29,12 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
     rendition: vi.fn(async () => RENDITION),
     chooseDestination: vi.fn(async () => null),
     releaseDestination: vi.fn(async () => undefined),
-    exportMarkdown: vi.fn(async () => ({ pageCount: 2, notConverted: [2] })),
+    checkSource: vi.fn(async () => ({ pageCount: 2, passwordProtected: false })),
+    exportMarkdown: vi.fn(async () => ({
+      passwordProtected: false,
+      pageCount: 2,
+      notConverted: [2],
+    })),
     ...overrides,
   };
 }
@@ -155,7 +160,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
 
     expect(converter.chooseDestination).toHaveBeenCalledWith('report.md');
     expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {});
-    expect(outcome).toEqual({ pageCount: 2, notConverted: [2] });
+    expect(outcome).toEqual({ passwordProtected: false, pageCount: 2, notConverted: [2] });
     expect(reader.snapshot()).toEqual(before);
   });
 
@@ -239,11 +244,145 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     const pending = reader
       .query(DOCUMENT.filePath)
       ?.exportMarkdown({ fileName: 'report.md', signal: controller.signal });
+    await vi.waitFor(() => expect(converter.chooseDestination).toHaveBeenCalled());
     controller.abort();
     choose(destination);
 
     await expect(pending).resolves.toBeNull();
+    await vi.waitFor(() => expect(converter.releaseDestination).toHaveBeenCalledWith('dest-1'));
     expect(converter.releaseDestination).toHaveBeenCalledWith('dest-1');
     expect(converter.exportMarkdown).not.toHaveBeenCalled();
+  });
+
+  describe('password-protected Documents', () => {
+    const needsPassword = (right: string, copyProhibited = false) =>
+      vi.fn(async (_token: string, options: { password?: string } = {}) => {
+        if (options.password === undefined) {
+          throw new MarkdownConversionError('passwordRequired', 'Password needed.');
+        }
+        if (options.password !== right) {
+          throw new MarkdownConversionError('incorrectPassword', 'Wrong password.');
+        }
+        if (copyProhibited) {
+          throw new MarkdownConversionError('copyProhibited', 'This PDF prohibits copying.');
+        }
+        return { pageCount: 2, passwordProtected: true };
+      });
+
+    it('asks for the password before the save dialog and exports with it', async () => {
+      const order: string[] = [];
+      const converter = fakeConverter({
+        checkSource: needsPassword('s3cret'),
+        chooseDestination: vi.fn(async () => {
+          order.push('save dialog');
+          return destination;
+        }),
+        exportMarkdown: vi.fn(async () => ({
+          passwordProtected: true,
+          pageCount: 2,
+          notConverted: [],
+        })),
+      });
+      const requestPassword = vi.fn(async () => {
+        order.push('password');
+        return 's3cret';
+      });
+      const reader = await openReader(converter);
+
+      const outcome = await reader
+        .query(DOCUMENT.filePath)
+        ?.exportMarkdown({ fileName: 'report.md', requestPassword });
+
+      expect(order).toEqual(['password', 'save dialog']);
+      expect(requestPassword).toHaveBeenCalledWith('required');
+      expect(converter.exportMarkdown).toHaveBeenCalledWith('source-1', 'dest-1', {
+        password: 's3cret',
+      });
+      expect(outcome?.passwordProtected).toBe(true);
+    });
+
+    it('allows another try after a wrong password', async () => {
+      const converter = fakeConverter({
+        checkSource: needsPassword('s3cret'),
+        chooseDestination: vi.fn(async () => destination),
+      });
+      const answers = ['wrong', 's3cret'];
+      const requestPassword = vi.fn(async () => answers.shift() ?? null);
+      const reader = await openReader(converter);
+
+      await reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'r.md', requestPassword });
+
+      expect(requestPassword.mock.calls).toEqual([['required'], ['incorrect']]);
+      expect(converter.exportMarkdown).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends quietly, with no dialog and no export, when the reader cancels the password', async () => {
+      const converter = fakeConverter({ checkSource: needsPassword('s3cret') });
+      const reader = await openReader(converter);
+
+      await expect(
+        reader
+          .query(DOCUMENT.filePath)
+          ?.exportMarkdown({ fileName: 'r.md', requestPassword: async () => null }),
+      ).resolves.toBeNull();
+      expect(converter.chooseDestination).not.toHaveBeenCalled();
+      expect(converter.exportMarkdown).not.toHaveBeenCalled();
+    });
+
+    it('refuses a protected Document that prohibits copying once it is opened', async () => {
+      const converter = fakeConverter({ checkSource: needsPassword('s3cret', true) });
+      const reader = await openReader(converter);
+
+      await expect(
+        reader
+          .query(DOCUMENT.filePath)
+          ?.exportMarkdown({ fileName: 'r.md', requestPassword: async () => 's3cret' }),
+      ).rejects.toMatchObject({ code: 'copyProhibited' });
+      expect(converter.chooseDestination).not.toHaveBeenCalled();
+    });
+
+    it('does not keep the password: each export asks again', async () => {
+      const converter = fakeConverter({
+        checkSource: needsPassword('s3cret'),
+        chooseDestination: vi.fn(async () => destination),
+      });
+      const requestPassword = vi.fn(async () => 's3cret');
+      const reader = await openReader(converter);
+      const query = reader.query(DOCUMENT.filePath);
+
+      await query?.exportMarkdown({ fileName: 'r.md', requestPassword });
+      await query?.exportMarkdown({ fileName: 'r.md', requestPassword });
+
+      expect(requestPassword).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('stopping while the save dialog is open', () => {
+    it('settles at once and releases the destination if the dialog is answered later', async () => {
+      let answer: (value: typeof destination) => void = () => undefined;
+      const converter = fakeConverter({
+        chooseDestination: vi.fn(
+          () =>
+            new Promise<typeof destination>((resolve) => {
+              answer = resolve;
+            }),
+        ),
+      });
+      const reader = await openReader(converter);
+      const controller = new AbortController();
+      const pending = reader
+        .query(DOCUMENT.filePath)
+        ?.exportMarkdown({ fileName: 'r.md', signal: controller.signal });
+      await vi.waitFor(() => expect(converter.chooseDestination).toHaveBeenCalled());
+
+      controller.abort();
+      await expect(pending).resolves.toBeNull();
+
+      answer(destination);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(converter.releaseDestination).toHaveBeenCalledWith('dest-1');
+      expect(converter.exportMarkdown).not.toHaveBeenCalled();
+    });
   });
 });

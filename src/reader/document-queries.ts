@@ -1,3 +1,4 @@
+import { awaitAbortableWork } from '../lib/abortable-work';
 import type { PdfOutlineItem, PdfSearchMatch, SearchProgress } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
 import type {
@@ -7,7 +8,9 @@ import type {
 } from './document-content';
 import {
   EMPTY_MARKDOWN_RENDITION,
+  MarkdownConversionError,
   type MarkdownConverter,
+  type MarkdownExportDestination,
   type MarkdownExportOptions,
   type MarkdownExportOutcome,
   type MarkdownRendition,
@@ -94,7 +97,15 @@ export interface DocumentQuery {
    * save dialog.
    */
   exportMarkdown(
-    options: MarkdownExportOptions & DocumentQueryOptions & { readonly fileName: string },
+    options: MarkdownExportOptions &
+      DocumentQueryOptions & {
+        readonly fileName: string;
+        /**
+         * Asked for a password-protected Document's password before anything else (and again
+         * after a wrong one). Resolving null cancels the export quietly.
+         */
+        readonly requestPassword?: (reason: 'required' | 'incorrect') => Promise<string | null>;
+      },
   ): Promise<MarkdownExportOutcome | null>;
 }
 
@@ -199,19 +210,68 @@ export function createDocumentQuery({
       const sourceToken = runtime.saveSource;
       const stopped = () => cancelled(options) || Boolean(options.signal?.aborted);
       if (stopped() || !markdownConverter || !sourceToken) return null;
-      const destination = await markdownConverter.chooseDestination(options.fileName);
-      if (!destination) return null;
-      if (stopped()) {
-        await markdownConverter.releaseDestination(destination.token);
-        return null;
+      // Ask for the password first, so the reader isn't made to choose a file and wait only to
+      // be refused. It lives in this call and nowhere else.
+      let password: string | undefined;
+      try {
+        for (;;) {
+          try {
+            await markdownConverter.checkSource(sourceToken, password ? { password } : {});
+            break;
+          } catch (error) {
+            const code = error instanceof MarkdownConversionError ? error.code : null;
+            if (
+              !options.requestPassword ||
+              (code !== 'passwordRequired' && code !== 'incorrectPassword')
+            ) {
+              throw error;
+            }
+            password = undefined;
+            const entered = await options.requestPassword(
+              code === 'incorrectPassword' ? 'incorrect' : 'required',
+            );
+            if (entered === null || stopped()) return null;
+            password = entered;
+          }
+          if (stopped()) return null;
+        }
+        // Stopping (or quitting) must not wait for a dialog the reader has left open.
+        const stoppedByDialog = Symbol('stopped');
+        const destination = await awaitAbortableWork<MarkdownExportDestination | null | symbol>(
+          markdownConverter.chooseDestination(options.fileName),
+          {
+            ...(options.signal ? { signal: options.signal } : {}),
+            abortError: () => stoppedByDialog,
+            // A dialog answered after the export was stopped has nothing to authorize.
+            onLateSuccess: (late) =>
+              late && typeof late === 'object'
+                ? markdownConverter.releaseDestination(late.token)
+                : undefined,
+          },
+        ).catch((error: unknown) => {
+          if (error === stoppedByDialog) return null;
+          throw error;
+        });
+        if (!destination || typeof destination === 'symbol') return null;
+        if (stopped()) {
+          await markdownConverter.releaseDestination(destination.token);
+          return null;
+        }
+        options.onProgress?.(0);
+        const outcome = await markdownConverter.exportMarkdown(sourceToken, destination.token, {
+          ...(options.pages ? { pages: options.pages } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+          ...(password ? { password } : {}),
+        });
+        return {
+          passwordProtected: outcome.passwordProtected,
+          pageCount: outcome.pageCount,
+          notConverted: [...outcome.notConverted],
+        };
+      } finally {
+        password = undefined;
       }
-      options.onProgress?.(0);
-      const outcome = await markdownConverter.exportMarkdown(sourceToken, destination.token, {
-        ...(options.pages ? { pages: options.pages } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-      });
-      return { pageCount: outcome.pageCount, notConverted: [...outcome.notConverted] };
     },
   };
 }

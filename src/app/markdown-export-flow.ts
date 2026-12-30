@@ -17,6 +17,12 @@ export interface RangeRequest {
 /** The pages to convert (null: every page) and how many that is; null when dismissed. */
 export type RangeChoice = Extract<PageRangeResult, { ok: true }> | null;
 
+export interface PasswordRequest {
+  readonly fileName: string;
+  readonly reason: 'required' | 'incorrect';
+  readonly signal: AbortSignal;
+}
+
 export interface MarkdownExportFlowOptions {
   readonly coordinator: RenditionCoordinator;
   readonly activeDocument: () => {
@@ -26,6 +32,8 @@ export interface MarkdownExportFlowOptions {
   } | null;
   readonly query: (filePath: string) => Pick<DocumentQuery, 'exportMarkdown'> | null | undefined;
   readonly requestRange: (request: RangeRequest) => Promise<RangeChoice>;
+  /** Asks for the Document's password; null when the reader cancels. */
+  readonly requestPassword: (request: PasswordRequest) => Promise<string | null>;
   readonly notify: (message: string, kind: 'info' | 'error') => void;
 }
 
@@ -45,6 +53,7 @@ export function createMarkdownExportFlow({
   activeDocument,
   query,
   requestRange,
+  requestPassword,
   notify,
 }: MarkdownExportFlowOptions): { start(): Promise<void> } {
   return {
@@ -69,6 +78,8 @@ export function createMarkdownExportFlow({
             fileName: `${baseName}.md`,
             ...(choice.pages ? { pages: choice.pages } : {}),
             signal,
+            requestPassword: (reason) =>
+              requestPassword({ fileName: target.title, reason, signal }),
             // Progress starts after the save dialog; counts appear once conversion has begun.
             onProgress: (done) => {
               if (!counting) {

@@ -6,6 +6,7 @@ import {
   type MarkdownExportDestination,
   type MarkdownExportOutcome,
   type MarkdownRendition,
+  type MarkdownSourceCheck,
 } from '../reader/markdown-rendition';
 
 interface ProgressChannel {
@@ -17,6 +18,7 @@ type InvokeCommand = <T>(command: string, args?: Record<string, unknown>) => Pro
 const CODES: readonly MarkdownConversionErrorCode[] = [
   'copyProhibited',
   'passwordRequired',
+  'incorrectPassword',
   'unreadable',
   'crashed',
   'timedOut',
@@ -65,6 +67,11 @@ export function createTauriMarkdownConverter(
         pages: rendition.pages.map((page) => ({ ...page })),
       };
     },
+    checkSource: (sourceToken, options = {}) =>
+      call<MarkdownSourceCheck>('check_markdown_source', {
+        sourceToken,
+        password: options.password ?? null,
+      }),
     chooseDestination: (fileName) =>
       call<MarkdownExportDestination | null>('choose_markdown_destination', { fileName }),
     releaseDestination: (token) => call<void>('release_markdown_destination', { token }),
@@ -86,6 +93,7 @@ export function createTauriMarkdownConverter(
           destinationToken,
           pages: options.pages ?? null,
           exportId,
+          password: options.password ?? null,
           onProgress: channel,
         });
       } finally {
