@@ -7,7 +7,7 @@
 //! page ranges join this module in later tickets and use the same entry points.
 
 use crate::markdown_protocol::{
-    wipe, Event, Limits, Mode, PageStatus, Refusal, Request, PROTOCOL_VERSION,
+    wipe, Event, Limits, Mode, OcrIdentity, PageStatus, Refusal, Request, PROTOCOL_VERSION,
 };
 pub use crate::markdown_protocol::{PageSource, Password, RenditionPage};
 use serde::Serialize;
@@ -173,6 +173,9 @@ impl<'a> Control<'a> {
 pub struct Rendition {
     pub page_count: u32,
     pub converter: String,
+    /// The OCR model and Monight's OCR page handling, when this conversion could recognize
+    /// pages. Stored pages are refreshed when it changes.
+    pub ocr: Option<OcrIdentity>,
     /// The Document needed a password to open. Nothing derived from such a Document may be
     /// stored (ADR 0007). An owner-only PDF that opens without a password is not this.
     pub password_protected: bool,
@@ -224,11 +227,44 @@ pub struct ExportOutcome {
 #[derive(Debug, Clone)]
 pub struct Converter {
     helper: PathBuf,
+    mode: Mode,
+    /// Replaces the caller's limits when the converter may recognize pages: OCR needs a
+    /// much larger profile than text extraction, whatever the caller asked for.
+    limits: Option<Limits>,
 }
 
 impl Converter {
+    /// A converter that reads Text Layers only; pages that need OCR come back not converted.
     pub fn new(helper: PathBuf) -> Self {
-        Self { helper }
+        Self {
+            helper,
+            mode: Mode::TextLayer,
+            limits: None,
+        }
+    }
+
+    /// Chooses per page between the Text Layer and OCR, with the OCR limit profile.
+    pub fn recognizing(self) -> Self {
+        self.with_mode(Mode::Auto)
+    }
+
+    /// Recognizes every page with OCR, whatever its Text Layer holds.
+    pub fn recognizing_every_page(self) -> Self {
+        self.with_mode(Mode::RecognizeAll)
+    }
+
+    fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self.limits = Some(Limits::OCR);
+        self
+    }
+
+    /// Debug builds only: runs recognition under other limits, to test them.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = Some(limits);
+        self
     }
 
     /// The helper bundled next to the app's executable.
@@ -236,7 +272,7 @@ impl Converter {
         let exe = std::env::current_exe().map_err(|e| ConvertError::Unavailable(e.to_string()))?;
         let helper = exe.with_file_name(HELPER_NAME);
         if helper.is_file() {
-            Ok(Self::new(helper))
+            Ok(Self::new(helper).recognizing())
         } else {
             Err(ConvertError::Unavailable(
                 "the converter is missing from this installation".into(),
@@ -372,6 +408,19 @@ impl Converter {
             let _ = test_hook;
             None
         };
+        // Inspecting never recognizes anything, so it keeps the light limits and the plain mode.
+        let (mode, limits) = if mode == Mode::Inspect {
+            (mode, limits)
+        } else {
+            (
+                if mode == Mode::TextLayer {
+                    self.mode
+                } else {
+                    mode
+                },
+                self.limits.unwrap_or(limits),
+            )
+        };
         let request = Request {
             version: PROTOCOL_VERSION,
             mode,
@@ -434,7 +483,8 @@ impl Converter {
             .ok_or_else(|| ConvertError::Unavailable("no output pipe".into()))?;
         let mut header =
             serde_json::to_string(request).map_err(|e| ConvertError::Unavailable(e.to_string()))?;
-        let deadline = Instant::now() + Duration::from_secs(limits.wall_seconds);
+        let started = Instant::now();
+        let mut deadline = started + Duration::from_secs(limits.wall_seconds);
         let (events, incoming) = mpsc::channel::<Event>();
         let mut collected = Collected::default();
         let mut verdict: Option<ConvertError> = None;
@@ -468,6 +518,15 @@ impl Converter {
                 }
                 match incoming.recv_timeout(slice) {
                     Ok(event) => {
+                        if let Event::Document { page_count, .. } = &event {
+                            // Now the page count is known, the allowance grows with it.
+                            let pages = request
+                                .pages
+                                .as_ref()
+                                .map_or(u64::from(*page_count), |p| p.len() as u64);
+                            deadline =
+                                started + Duration::from_secs(limits.wall_seconds_for(pages));
+                        }
                         let is_page = matches!(event, Event::Page(_));
                         collected.accept(event);
                         if is_page {
@@ -505,8 +564,9 @@ struct Collected {
     encrypted: bool,
     page_count: Option<u32>,
     converter: String,
+    ocr: Option<OcrIdentity>,
     pages: Vec<RenditionPage>,
-    refused: Option<Refusal>,
+    refused: Option<(Refusal, Option<String>)>,
     done: bool,
 }
 
@@ -516,6 +576,7 @@ impl Collected {
             Event::Document {
                 page_count,
                 converter,
+                ocr,
                 password_protected,
                 encrypted,
             } => {
@@ -523,20 +584,24 @@ impl Collected {
                 self.encrypted = encrypted;
                 self.page_count = Some(page_count);
                 self.converter = converter;
+                self.ocr = ocr;
             }
             Event::Page(page) => self.pages.push(page),
-            Event::Refused { reason } => self.refused = Some(reason),
+            Event::Refused { reason, detail } => self.refused = Some((reason, detail)),
             Event::Done => self.done = true,
         }
     }
 
     fn finish(self, _status: Option<std::process::ExitStatus>) -> Result<Rendition, ConvertError> {
-        if let Some(reason) = self.refused {
+        if let Some((reason, detail)) = self.refused {
             return Err(match reason {
                 Refusal::CopyProhibited => ConvertError::CopyProhibited,
                 Refusal::PasswordRequired => ConvertError::PasswordRequired,
                 Refusal::IncorrectPassword => ConvertError::IncorrectPassword,
                 Refusal::Unreadable => ConvertError::Unreadable,
+                Refusal::OcrUnavailable => ConvertError::Unavailable(
+                    detail.unwrap_or_else(|| "text recognition is not available".into()),
+                ),
             });
         }
         match (self.done, self.page_count) {
@@ -544,6 +609,7 @@ impl Collected {
             (true, Some(page_count)) => Ok(Rendition {
                 page_count,
                 converter: self.converter,
+                ocr: self.ocr,
                 password_protected: self.password_protected,
                 encrypted: self.encrypted,
                 pages: self.pages,

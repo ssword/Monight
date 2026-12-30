@@ -1,0 +1,15 @@
+name: Fetch the OCR runtime files
+description: Fetch PDFium, ONNX Runtime and the OCR models for this runner, checked by size and SHA-256, with the downloads cached
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the OCR downloads
+      uses: actions/cache@v4
+      with:
+        path: .ocr-runtime-cache
+        # Entries are named by SHA-256, so the pins in the script decide what a cache holds.
+        key: ocr-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-ocr-runtime.mjs') }}
+    - name: Fetch the OCR runtime files
+      shell: bash
+      run: node scripts/fetch-ocr-runtime.mjs

@@ -65,11 +65,20 @@ does not establish packaged Tauri behavior or native annotation interoperability
 - Node.js (LTS recommended)
 - Rust toolchain (stable)
 - Tauri prerequisites for your OS: https://tauri.app/start/prerequisites/
+- Rust 1.95 or newer (text recognition needs it)
 
 ### Install
 ```bash
 npm install
+npm run fetch:ocr-runtime
 ```
+
+`fetch:ocr-runtime` downloads PDFium, ONNX Runtime and the three OCR model files (about 60 MB) into
+git-ignored folders, each checked by size and SHA-256. They are what lets Markdown export recognize
+scanned pages offline. Monight itself never downloads anything. `npm run tauri:dev` runs the script
+for you, and `cargo test` in `src-tauri` fails with a message naming it when the files are missing.
+Supported on macOS Apple Silicon, Windows x64 and Linux x64. CI and both release workflows run it
+with the downloads cached; installers bundle the files.
 
 ### Development
 ```bash

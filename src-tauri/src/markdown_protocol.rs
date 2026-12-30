@@ -20,6 +20,11 @@ pub struct Limits {
     pub cpu_seconds: u64,
     /// Wall-clock seconds before the app kills the helper. Enforced by the app.
     pub wall_seconds: u64,
+    /// Added to the wall-clock limit for every page the helper will convert, once it has
+    /// reported how many that is. Recognizing a page takes seconds, so the allowance has to
+    /// grow with the page count; text extraction needs none.
+    #[serde(default)]
+    pub per_page_seconds: u64,
 }
 
 impl Limits {
@@ -27,7 +32,26 @@ impl Limits {
         memory_bytes: 2 * 1024 * 1024 * 1024,
         cpu_seconds: 120,
         wall_seconds: 180,
+        per_page_seconds: 0,
     };
+
+    /// Pages that may need OCR. Measured peak with the 2 million pixel render budget: 0.75 GB on
+    /// a 14-page public book, 0.4 GB on 17 real scans, flat over 34 pages; 2.5 GiB leaves room for
+    /// the second engine worker that machines with 8 or more cores start. The engine's models and a rendered page take memory the text
+    /// path never does. The CPU figure is a backstop for a runaway: the wall-clock limit,
+    /// which grows with the page count, is what normally ends a stuck conversion.
+    pub const OCR: Limits = Limits {
+        memory_bytes: 2560 * 1024 * 1024,
+        cpu_seconds: 6 * 60 * 60,
+        wall_seconds: 120,
+        per_page_seconds: 60,
+    };
+
+    /// Seconds the app waits in total when `pages` pages will be converted.
+    pub fn wall_seconds_for(&self, pages: u64) -> u64 {
+        self.wall_seconds
+            .saturating_add(self.per_page_seconds.saturating_mul(pages))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -35,6 +59,11 @@ impl Limits {
 pub enum Mode {
     /// Text Layer only. Pages that need OCR come back not converted.
     TextLayer,
+    /// The Text Layer where it is usable, OCR for the pages where it is missing, broken or
+    /// only a hidden layer over a scan.
+    Auto,
+    /// OCR for every selected page, whatever its Text Layer holds.
+    RecognizeAll,
     /// Open the PDF and say what it is (page count, protection, copy permission) without
     /// converting any page.
     Inspect,
@@ -130,6 +159,19 @@ pub enum Refusal {
     PasswordRequired,
     IncorrectPassword,
     Unreadable,
+    /// A page needs OCR and the bundled engine files are missing or damaged. `detail` says which.
+    OcrUnavailable,
+}
+
+/// Which engine produced Recognized Text, so stored pages can be refreshed when it changes.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrIdentity {
+    /// Model set and revision, for example `pp-ocrv6-small oar-ocr-v0.7.0`.
+    pub model: String,
+    /// Monight's own handling of recognized pages: render resolution, line building and
+    /// Markdown escaping. Raised whenever a change would alter a page's text.
+    pub handling: u32,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -142,6 +184,8 @@ pub enum Event {
     Document {
         page_count: u32,
         converter: String,
+        #[serde(default)]
+        ocr: Option<OcrIdentity>,
         /// The PDF needed a password to open (an owner-only PDF that opens without one is not).
         #[serde(default)]
         password_protected: bool,
@@ -152,6 +196,8 @@ pub enum Event {
     Page(RenditionPage),
     Refused {
         reason: Refusal,
+        #[serde(default)]
+        detail: Option<String>,
     },
     Done,
 }

@@ -653,7 +653,7 @@ fn every_installer_carries_the_helper_and_the_licence_notice() {
         serde_json::from_str(&manifest_file("tauri.conf.json")).unwrap();
     assert_eq!(
         config["bundle"]["resources"],
-        serde_json::json!(["licenses/*"])
+        serde_json::json!(["licenses/*", "ocr-runtime"])
     );
     assert!(
         manifest_file("licenses/THIRD-PARTY-LICENSES.txt").contains("Copyright (c) 2026 Firecrawl")

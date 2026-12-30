@@ -64,3 +64,10 @@ PERFORMANCE_PRD.md
 skills-lock.json
 
 /artifacts/issue-124-highlight/
+
+# OCR runtime files fetched by scripts/fetch-ocr-runtime.mjs (README.txt files stay in git)
+/.ocr-runtime-cache/
+/src-tauri/ocr-native/*
+!/src-tauri/ocr-native/README.txt
+/src-tauri/ocr-runtime/*
+!/src-tauri/ocr-runtime/README.txt
