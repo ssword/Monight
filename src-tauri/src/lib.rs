@@ -329,6 +329,7 @@ pub fn run() {
         .manage(pdf_save::PdfSave::default())
         .manage(recovery_drafts::RecoveryDrafts::default())
         .manage(commands::MarkdownDestinations::default())
+        .manage(commands::MarkdownExports::default())
         .invoke_handler(tauri::generate_handler![
             commands::inspect_recovery_draft,
             commands::read_recovery_draft,
@@ -358,6 +359,7 @@ pub fn run() {
             commands::release_markdown_destination,
             commands::markdown_rendition,
             commands::export_markdown,
+            commands::cancel_markdown_export,
             commands::fit_main_window_for_pdf,
             commands::set_window_chrome,
             commands::actual_size_zoom,
@@ -426,6 +428,11 @@ pub fn run() {
                 || api.prevent_exit(),
                 || request_application_quit(app),
             );
+        }
+        // No helper outlives the app and no export leaves a partial file behind.
+        tauri::RunEvent::Exit => {
+            app.state::<commands::MarkdownExports>()
+                .cancel_all_and_wait(std::time::Duration::from_secs(2));
         }
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         tauri::RunEvent::Opened { urls } => {

@@ -40,6 +40,8 @@ pub enum ConvertError {
     Unavailable(String),
     /// The `.md` file could not be written.
     Write(String),
+    /// The reader cancelled before anything was written.
+    Cancelled,
 }
 
 impl ConvertError {
@@ -52,6 +54,7 @@ impl ConvertError {
             Self::TimedOut => "timedOut",
             Self::Unavailable(_) => "unavailable",
             Self::Write(_) => "writeFailed",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -66,6 +69,7 @@ impl std::fmt::Display for ConvertError {
             Self::TimedOut => f.write_str("Converting this PDF took too long and was stopped."),
             Self::Unavailable(detail) => write!(f, "The converter could not be started: {detail}"),
             Self::Write(detail) => write!(f, "The Markdown file could not be saved: {detail}"),
+            Self::Cancelled => f.write_str("The export was cancelled."),
         }
     }
 }
@@ -77,6 +81,76 @@ impl Serialize for ConvertError {
         state.serialize_field("code", self.code())?;
         state.serialize_field("message", &self.to_string())?;
         state.end()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    Cancelled,
+    Committed,
+}
+
+/// Lets a caller stop a conversion, and settles the race at the very end. The write takes
+/// the same gate as cancel: whichever comes first wins, so a cancel either stops the export
+/// before anything is published or learns it came too late and finds a whole file.
+#[derive(Clone)]
+pub struct CancelToken(std::sync::Arc<std::sync::Mutex<Phase>>);
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Phase::Running)))
+    }
+}
+
+impl CancelToken {
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// True when the work will stop (or already was stopped); false when it already
+    /// finished publishing its result.
+    pub fn cancel(&self) -> bool {
+        let mut phase = self.phase();
+        if *phase != Phase::Committed {
+            *phase = Phase::Cancelled;
+        }
+        *phase == Phase::Cancelled
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.phase() == Phase::Cancelled
+    }
+
+    /// Called just before publishing. False when cancelled first: do not write.
+    pub fn commit(&self) -> bool {
+        let mut phase = self.phase();
+        if *phase == Phase::Cancelled {
+            return false;
+        }
+        *phase = Phase::Committed;
+        true
+    }
+}
+
+/// Cancellation and page progress for one conversion.
+pub struct Control<'a> {
+    token: CancelToken,
+    progress: Option<Box<dyn Fn(u32) + 'a>>,
+}
+
+impl<'a> Control<'a> {
+    pub fn new(token: CancelToken) -> Self {
+        Self {
+            token,
+            progress: None,
+        }
+    }
+
+    /// Called with the number of pages received so far, as each page arrives.
+    pub fn on_progress(mut self, progress: impl Fn(u32) + 'a) -> Self {
+        self.progress = Some(Box::new(progress));
+        self
     }
 }
 
@@ -196,7 +270,25 @@ impl Converter {
         limits: Limits,
         hook: &str,
     ) -> Result<Rendition, ConvertError> {
-        self.run(pdf, None, limits, Some(hook))
+        self.run(
+            pdf,
+            None,
+            limits,
+            Some(hook),
+            &Control::new(CancelToken::default()),
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn convert_with_test_hook_controlled(
+        &self,
+        pdf: &[u8],
+        limits: Limits,
+        hook: &str,
+        control: &Control<'_>,
+    ) -> Result<Rendition, ConvertError> {
+        self.run(pdf, None, limits, Some(hook), control)
     }
 
     /// Converts the given 1-based pages (`None`: all) of a saved PDF.
@@ -206,7 +298,24 @@ impl Converter {
         pages: Option<&[u32]>,
         limits: Limits,
     ) -> Result<Rendition, ConvertError> {
-        self.run(pdf, pages, limits, None)
+        self.run(
+            pdf,
+            pages,
+            limits,
+            None,
+            &Control::new(CancelToken::default()),
+        )
+    }
+
+    /// Like [`convert`](Self::convert), stoppable and reporting each page as it arrives.
+    pub fn convert_controlled(
+        &self,
+        pdf: &[u8],
+        pages: Option<&[u32]>,
+        limits: Limits,
+        control: &Control<'_>,
+    ) -> Result<Rendition, ConvertError> {
+        self.run(pdf, pages, limits, None, control)
     }
 
     /// Converts the PDF and writes the `.md` file. Nothing is written unless every
@@ -218,8 +327,30 @@ impl Converter {
         limits: Limits,
         destination: &Destination,
     ) -> Result<ExportOutcome, ConvertError> {
-        let rendition = self.convert(pdf, pages, limits)?;
-        write_atomic(destination, rendition.markdown_file().as_bytes())?;
+        self.export_controlled(
+            pdf,
+            pages,
+            limits,
+            destination,
+            &Control::new(CancelToken::default()),
+        )
+    }
+
+    /// Like [`export`](Self::export), stoppable until the file is published.
+    pub fn export_controlled(
+        &self,
+        pdf: &[u8],
+        pages: Option<&[u32]>,
+        limits: Limits,
+        destination: &Destination,
+        control: &Control<'_>,
+    ) -> Result<ExportOutcome, ConvertError> {
+        let rendition = self.convert_controlled(pdf, pages, limits, control)?;
+        write_atomic(
+            destination,
+            rendition.markdown_file().as_bytes(),
+            &control.token,
+        )?;
         Ok(ExportOutcome {
             page_count: rendition.pages.len() as u32,
             not_converted: rendition.not_converted_pages(),
@@ -232,7 +363,11 @@ impl Converter {
         pages: Option<&[u32]>,
         limits: Limits,
         test_hook: Option<&str>,
+        control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
+        if control.token.is_cancelled() {
+            return Err(ConvertError::Cancelled);
+        }
         #[cfg(not(debug_assertions))]
         let test_hook: Option<&str> = {
             let _ = test_hook;
@@ -275,7 +410,7 @@ impl Converter {
                 "memory limits could not be applied".into(),
             ));
         }
-        let outcome = self.exchange(&mut child, pdf, &request, &limits);
+        let outcome = self.exchange(&mut child, pdf, &request, &limits, control);
         let _ = child.kill();
         let status = child.wait().ok();
         drop(guard);
@@ -288,6 +423,7 @@ impl Converter {
         pdf: &[u8],
         request: &Request,
         limits: &Limits,
+        control: &Control<'_>,
     ) -> Result<Collected, ConvertError> {
         let mut stdin = child
             .stdin
@@ -325,6 +461,11 @@ impl Converter {
                 let slice = deadline
                     .saturating_duration_since(Instant::now())
                     .min(Duration::from_millis(100));
+                if control.token.is_cancelled() {
+                    verdict = Some(ConvertError::Cancelled);
+                    let _ = child.kill();
+                    break;
+                }
                 match incoming.recv_timeout(slice) {
                     Ok(event) => {
                         if let Event::Document { page_count, .. } = &event {
@@ -336,7 +477,13 @@ impl Converter {
                             deadline =
                                 started + Duration::from_secs(limits.wall_seconds_for(pages));
                         }
+                        let is_page = matches!(event, Event::Page(_));
                         collected.accept(event);
+                        if is_page {
+                            if let Some(progress) = &control.progress {
+                                progress(collected.pages.len() as u32);
+                            }
+                        }
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -488,7 +635,11 @@ pub fn markdown_destination(chosen: &Path) -> Result<Destination, String> {
 /// Stages beside the destination, then publishes. A failure leaves no partial file. A new
 /// file is published without clobbering, so one that appeared since the dialog is never
 /// lost; a file the reader confirmed replacing is swapped whole and keeps its permissions.
-fn write_atomic(destination: &Destination, bytes: &[u8]) -> Result<(), ConvertError> {
+fn write_atomic(
+    destination: &Destination,
+    bytes: &[u8],
+    token: &CancelToken,
+) -> Result<(), ConvertError> {
     let fail = |e: &dyn std::fmt::Display| ConvertError::Write(e.to_string());
     let path = destination.path();
     let parent = path
@@ -527,7 +678,11 @@ fn write_atomic(destination: &Destination, bytes: &[u8]) -> Result<(), ConvertEr
             .map_err(|e| fail(&e))?;
     }
     staged.as_file().sync_all().map_err(|e| fail(&e))?;
-    // On error the staged file is removed when `staged` drops.
+    // The last moment a cancel can win; after this the file is published whole.
+    // On error or cancel the staged file is removed when `staged` drops.
+    if !token.commit() {
+        return Err(ConvertError::Cancelled);
+    }
     if existing.is_some() {
         staged.persist(path).map_err(|e| fail(&e.error))?;
     } else {
