@@ -163,6 +163,15 @@ describe('Export as Markdown dialog', () => {
       expect(await result).toEqual({ ok: true, pages: null, count: 20 });
     });
 
+    it('shows the option as off when nothing can be remembered, as for a password-protected PDF', async () => {
+      expect(await shown(null)).toEqual({ checked: false, unknown: false });
+      const result = open(undefined, Promise.reject(new Error('needs a password')));
+      await flush();
+      expect(option().indeterminate).toBe(false);
+      submit();
+      expect(await result).toEqual({ ok: true, pages: null, count: 20 });
+    });
+
     it('returns what the reader sets', async () => {
       for (const remembered of [false, true]) {
         const result = open(undefined, Promise.resolve(remembered));
@@ -199,7 +208,7 @@ describe('Export as Markdown dialog', () => {
 
     it('does not carry one Document’s choice over to the next time it opens', async () => {
       expect(await shown(true)).toEqual({ checked: true, unknown: false });
-      expect(await shown(null)).toEqual({ checked: false, unknown: true });
+      expect(await shown(null)).toEqual({ checked: false, unknown: false });
     });
   });
 });

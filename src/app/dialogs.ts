@@ -229,14 +229,14 @@ export function requestMarkdownExportRange({
     recognize.indeterminate = false;
   };
   recognize.addEventListener('change', handleRecognize);
-  void recognizeAll.then(
-    (remembered) => {
-      if (closed || chosen || remembered === null) return;
-      recognize.checked = remembered;
+  void recognizeAll
+    .catch(() => null)
+    .then((remembered) => {
+      if (closed || chosen) return;
+      // Nothing is remembered of a Document that needs a password, so the option is off.
+      recognize.checked = remembered ?? false;
       recognize.indeterminate = false;
-    },
-    () => undefined,
-  );
+    });
   const choice = (range: Extract<PageRangeResult, { ok: true }>): MarkdownExportChoice =>
     chosen ? { ...range, recognizeAll: recognize.checked } : range;
 
