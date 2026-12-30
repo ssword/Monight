@@ -1525,3 +1525,98 @@ fn reading_usage_never_counts_as_use() {
         .collect();
     assert_eq!(before, after);
 }
+
+#[test]
+fn clearing_removes_every_stored_page_and_choice_and_leaves_nothing_to_count() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let store = store_of(home.path());
+    let document = convert(&converter, &report(), None).document.unwrap();
+    store.set_recognize_all(&document, true).unwrap();
+    assert!(!store_files(home.path()).is_empty());
+
+    store.clear().unwrap();
+
+    assert!(store_files(home.path()).is_empty());
+    assert_eq!(store.usage(), Default::default());
+    assert!(!store.recognize_all(&document));
+    // The store is used again as if new.
+    let again = convert(&converter, &report(), None);
+    assert_eq!(counts(&again), (0, 3));
+    // Clearing an empty or missing store is fine.
+    store.clear().unwrap();
+    store_of(&home.path().join("elsewhere")).clear().unwrap();
+}
+
+#[test]
+fn clearing_removes_leftover_staged_files_and_only_the_stores_own_files() {
+    let home = tempfile::tempdir().unwrap();
+    convert(&storing(home.path()), &report(), None);
+    let root = home.path().join("store");
+    std::fs::write(root.join(".tmpAbC123"), b"half a page").unwrap();
+    std::fs::write(root.join("notes.txt"), b"not ours").unwrap();
+    std::fs::create_dir(root.join("p-folder")).unwrap();
+    std::fs::write(root.join("p-folder").join("inner"), b"not ours").unwrap();
+
+    store_of(home.path()).clear().unwrap();
+
+    let mut left: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["notes.txt", "p-folder"]);
+    assert!(root.join("p-folder").join("inner").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn clearing_never_follows_a_link_out_of_the_store() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("keep"), b"keep").unwrap();
+    let digest = "b".repeat(64);
+    let root = home.path().join("store");
+    std::fs::create_dir(&root).unwrap();
+    // A link named like a stored page, one named like a record, and one to a folder.
+    symlink(outside.path().join("keep"), root.join(format!("p-{digest}-text"))).unwrap();
+    symlink(outside.path().join("keep"), root.join(format!("d-{digest}"))).unwrap();
+    symlink(outside.path(), root.join(".tmplinked")).unwrap();
+    store_of(home.path()).clear().unwrap();
+    assert_eq!(std::fs::read(outside.path().join("keep")).unwrap(), b"keep");
+    assert_eq!(store_of(home.path()).usage(), Default::default());
+
+    // A store folder that is itself a link is not cleared through.
+    let linked = tempfile::tempdir().unwrap();
+    symlink(outside.path(), linked.path().join("store")).unwrap();
+    assert!(store_of(linked.path()).clear().is_err());
+    assert_eq!(std::fs::read(outside.path().join("keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn clearing_during_a_conversion_neither_fails_it_nor_hurts_the_pages_it_returns() {
+    use monight_lib::markdown_rendition::{CancelToken, Control};
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let store = store_of(home.path());
+    let control = Control::new(CancelToken::default()).on_progress(|done| {
+        if done == 1 {
+            store.clear().unwrap();
+        }
+    });
+    let rendition = converter
+        .convert_controlled(&report(), None, Limits::TEXT_LAYER, &control)
+        .expect("the conversion finishes");
+    assert_eq!(counts(&rendition), (0, 3));
+    assert!(rendition
+        .pages
+        .iter()
+        .take(3)
+        .all(|p| p.status == PageStatus::Converted && !p.markdown.is_empty()));
+    // Pages that finished after the clear may be stored; the store is whole either way.
+    let next = convert(&converter, &report(), None);
+    assert_eq!(next.pages, rendition.pages);
+    assert_eq!(store.usage().bytes, size_of_files(home.path()));
+}

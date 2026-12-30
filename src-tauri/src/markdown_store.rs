@@ -343,6 +343,45 @@ impl Store {
         }
     }
 
+    /// Removes every file the store made: pages, records, the expiry marker and staged files
+    /// a crash left behind. Nothing else in the folder is touched, no link is followed, and a
+    /// store folder that is itself a link is refused. A conversion running at the time is not
+    /// affected: pages it finishes afterwards are simply stored again.
+    pub fn clear(&self) -> Result<(), String> {
+        match std::fs::symlink_metadata(&self.root) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err("The stored text folder is not a plain folder".into())
+            }
+            Ok(m) if !m.is_dir() => return Err("The stored text folder is not a folder".into()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
+        let mut failed = None;
+        for entry in std::fs::read_dir(&self.root)
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let staged = is_staged_name(&name);
+            if !staged && owned_name(&name).is_none() && name != EXPIRY_MARKER {
+                continue;
+            }
+            let path = entry.path();
+            // `symlink_metadata` does not follow: only plain files are removed.
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            // A staged file may be open in a conversion that is writing right now.
+            if let Err(error) = crate::recovery_drafts::remove_if_present(&path) {
+                if !staged {
+                    failed = Some(error);
+                }
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
     /// Like `read_record`, and never deletes anything.
     fn read_record_quietly(&self, path: &Path) -> Option<Record> {
         let metadata = std::fs::metadata(path).ok()?;
@@ -368,6 +407,14 @@ impl Store {
 /// Content and Document digests are 64 lowercase hex digits: nothing else becomes a file name.
 fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Remembers when the store last checked for expired text. See `expire`.
+const EXPIRY_MARKER: &str = "expiry";
+
+/// The name a staged file has until it is moved into place.
+fn is_staged_name(name: &str) -> bool {
+    name.starts_with(".tmp")
 }
 
 enum Owned {
