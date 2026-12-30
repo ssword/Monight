@@ -29,7 +29,8 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "14.0"
+      "minimumSystemVersion": "14.0",
+      "frameworks": ["ocr-native/libpdfium.dylib", "ocr-native/libonnxruntime.1.27.0.dylib"]
     }
   }
 }
