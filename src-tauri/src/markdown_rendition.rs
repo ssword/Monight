@@ -424,6 +424,7 @@ impl Converter {
                             page,
                             content,
                             print.rotation,
+                            print.form.as_deref(),
                             &found.converter,
                             found.ocr.as_ref(),
                         );
@@ -544,8 +545,10 @@ impl Converter {
             let stored = match (&prints, found.password_protected) {
                 (Some(prints), false) => prints
                     .get(&number)
-                    .and_then(|p| Some((p.content.as_deref()?, p.rotation)))
-                    .and_then(|(content, rotation)| store.load(number, content, rotation, &fresh)),
+                    .and_then(|p| Some((p.content.as_deref()?, p.rotation, p.form.as_deref())))
+                    .and_then(|(content, rotation, form)| {
+                        store.load(number, content, rotation, form, &fresh)
+                    }),
                 _ => None,
             };
             match stored {

@@ -276,10 +276,11 @@ fn inspect(
         let pages = found
             .pages
             .into_iter()
-            .map(|(page, content, rotation)| PageFingerprint {
-                page,
-                content,
-                rotation,
+            .map(|digest| PageFingerprint {
+                page: digest.page,
+                content: digest.content,
+                rotation: digest.rotation,
+                form: digest.form,
             })
             .collect();
         (found.document, pages)

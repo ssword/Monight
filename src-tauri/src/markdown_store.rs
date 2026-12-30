@@ -48,6 +48,9 @@ struct Entry {
     content: String,
     /// The orientation the page was read at. Only Recognized Text has one.
     rotation: Option<u16>,
+    /// The form field values the Markdown holds. Only a Text Layer page has them.
+    #[serde(default)]
+    form: Option<String>,
     converter: String,
     ocr: Option<OcrIdentity>,
     source: PageSource,
@@ -91,6 +94,7 @@ impl Store {
         page: u32,
         content: &str,
         rotation: u16,
+        form: Option<&str>,
         fresh: &Fresh<'_>,
     ) -> Option<RenditionPage> {
         if !is_digest(content) {
@@ -108,7 +112,9 @@ impl Store {
                 continue;
             };
             let usable = match entry.source {
-                PageSource::TextLayer => entry.converter == fresh.converter,
+                PageSource::TextLayer => {
+                    entry.converter == fresh.converter && entry.form.as_deref() == form
+                }
                 PageSource::RecognizedText => {
                     entry.ocr.as_ref() == fresh.ocr && fresh.ocr.is_some()
                         // Recognized because every page was, though its Text Layer was usable:
@@ -155,6 +161,7 @@ impl Store {
         page: &RenditionPage,
         content: &str,
         rotation: u16,
+        form: Option<&str>,
         converter: &str,
         ocr: Option<&OcrIdentity>,
     ) -> Result<(), String> {
@@ -169,6 +176,11 @@ impl Store {
         let entry = Entry {
             content: content.to_owned(),
             rotation: kind,
+            form: if recognized {
+                None
+            } else {
+                form.map(str::to_owned)
+            },
             converter: converter.to_owned(),
             ocr: if recognized { ocr.cloned() } else { None },
             source,

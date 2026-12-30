@@ -2,8 +2,11 @@
 //!
 //! A page's fingerprint is a digest of what draws it: its content streams and every resource
 //! they use (fonts, images, forms, nested ones, inherited resources) and its page boxes. It
-//! leaves out Annotations, so a highlight or note never changes it, and it leaves out the
-//! rotation, which is reported beside it because only recognized pages depend on it.
+//! leaves out Annotations, so a highlight or note never changes it. Two things that a
+//! Text Layer page's Markdown depends on but a recognized page does not are reported beside
+//! it instead: the rotation, and the values of form fields on the page (pdf-inspector writes
+//! those into the Markdown; the targets of Link annotations it collects but drops, a test
+//! keeps watch on that).
 //!
 //! The digest describes values and not the file's layout: object numbers, the order of
 //! dictionary entries, stream compression, and whether two equal objects are stored once or
@@ -48,6 +51,18 @@ const SKIPPED_KEYS: &[&[u8]] = &[
     b"LastModified",
     b"Thumb",
 ];
+/// Resource dictionaries whose keys are names the writer chose (`/F1`, `/Im3`, or `/P`), so
+/// none of the structural keys above or below mean anything inside them.
+const NAME_MAPS: &[&[u8]] = &[
+    b"Font",
+    b"XObject",
+    b"ColorSpace",
+    b"Pattern",
+    b"Shading",
+    b"ExtGState",
+    b"Properties",
+    b"CharProcs",
+];
 /// How a stream is stored, which the decoded content makes irrelevant.
 const STORAGE_KEYS: &[&[u8]] = &[b"Length", b"Filter", b"DecodeParms", b"DL"];
 const GENERIC_FILTERS: &[&[u8]] = &[
@@ -67,12 +82,22 @@ const BOXES: &[&[u8]] = &[
     b"Group",
 ];
 
-/// A page's digest, as lowercase hex, and its rotation.
+/// One page's digests, as lowercase hex.
+pub struct PageDigest {
+    pub page: u32,
+    /// What the page draws. `None`: too large or too tangled to digest.
+    pub content: Option<String>,
+    pub rotation: u16,
+    /// The values of the form fields on the page; `None` when it has none.
+    pub form: Option<String>,
+}
+
 pub struct Pages {
-    /// Identifies the Document across moves, renames and annotation saves: a digest of the
-    /// first page and the page count.
+    /// Identifies the Document across moves, renames and annotation saves: a digest of what
+    /// every page draws, in order. Rotation, form values and links are left out, so filling
+    /// in or turning pages leaves it as it was.
     pub document: Option<String>,
-    pub pages: Vec<(u32, Option<String>, u16)>,
+    pub pages: Vec<PageDigest>,
 }
 
 pub fn fingerprint(document: &Document) -> Pages {
@@ -83,23 +108,195 @@ pub fn fingerprint(document: &Document) -> Pages {
         decoded: 0,
     };
     let page_ids = document.get_pages();
+    let forms = form_values(document, &page_ids);
     let mut pages = Vec::with_capacity(page_ids.len());
-    let mut first = None;
+    let mut identity = Sha256::new();
+    identity.update(b"monight document v2");
+    identity.update((page_ids.len() as u64).to_le_bytes());
     for (number, id) in &page_ids {
-        let digest = worker.page(*id);
-        if pages.is_empty() {
-            first = digest;
+        // A form tree past the budget could hide a changed value: nothing is stored.
+        let digest = if forms.is_some() {
+            worker.page(*id)
+        } else {
+            None
+        };
+        match digest {
+            Some(digest) => {
+                identity.update([1u8]);
+                identity.update(digest);
+            }
+            // The same marker whichever page it is, so a page that cannot be digested does not
+            // make every Document that has one unique.
+            None => identity.update([0u8]),
         }
-        pages.push((*number, digest.map(hex), rotation(document, *id)));
+        let form = forms
+            .as_ref()
+            .and_then(|forms| forms.get(number))
+            .map(|digest| hex(*digest));
+        pages.push(PageDigest {
+            page: *number,
+            content: digest.map(hex),
+            rotation: rotation(document, *id),
+            form,
+        });
     }
-    let document = first.map(|first| {
-        let mut hasher = Sha256::new();
-        hasher.update(b"monight document v1");
-        hasher.update(first);
-        hasher.update((page_ids.len() as u64).to_le_bytes());
-        hex(hasher.finalize().into())
-    });
+    let document = Some(hex(identity.finalize().into()));
     Pages { document, pages }
+}
+
+/// Fields whose value pdf-inspector writes into the Markdown, mirroring its walk of the field
+/// tree: type inherited from the parent, name joined from the parents', the value and the box
+/// taken from the leaf, the page from its `/P` or from the page whose `/Annots` lists it.
+/// A page's digest covers every such field on it, whatever the order they are listed in.
+/// `None`: the tree is past the budget.
+fn form_values(
+    document: &Document,
+    pages: &std::collections::BTreeMap<u32, ObjectId>,
+) -> Option<HashMap<u32, Digest>> {
+    const MAX_NODES: usize = 100_000;
+    const MAX_DEPTH: usize = 100;
+    let resolve_dict = |object: &Object| -> Option<Dictionary> {
+        match object {
+            Object::Dictionary(d) => Some(d.clone()),
+            Object::Reference(id) => document.get_dictionary(*id).ok().cloned(),
+            _ => None,
+        }
+    };
+    let resolve_array = |object: &Object| -> Option<Vec<Object>> {
+        match object {
+            Object::Array(items) => Some(items.clone()),
+            Object::Reference(id) => document.get_object(*id).ok()?.as_array().ok().cloned(),
+            _ => None,
+        }
+    };
+    let root = document
+        .trailer
+        .get(b"Root")
+        .ok()?
+        .as_reference()
+        .ok()
+        .and_then(|id| document.get_dictionary(id).ok());
+    let fields = root
+        .and_then(|root| root.get(b"AcroForm").ok())
+        .and_then(resolve_dict)
+        .and_then(|form| form.get(b"Fields").ok().and_then(resolve_array));
+    let Some(fields) = fields else {
+        return Some(HashMap::new());
+    };
+    let mut owner_of_annotation: HashMap<ObjectId, u32> = HashMap::new();
+    let mut page_of: HashMap<ObjectId, u32> = HashMap::new();
+    for (number, id) in pages {
+        page_of.insert(*id, *number);
+        let annotations = document
+            .get_dictionary(*id)
+            .ok()
+            .and_then(|page| page.get(b"Annots").ok())
+            .and_then(resolve_array);
+        for annotation in annotations.into_iter().flatten().take(MAX_NODES) {
+            if let Ok(annotation) = annotation.as_reference() {
+                owner_of_annotation.insert(annotation, *number);
+            }
+        }
+    }
+    let mut entries: HashMap<u32, Vec<Vec<u8>>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut examined = 0usize;
+    // (field, inherited type, name so far, depth)
+    let mut work: Vec<(ObjectId, Option<Vec<u8>>, Vec<u8>, usize)> = fields
+        .iter()
+        .rev()
+        .filter_map(|f| f.as_reference().ok())
+        .map(|id| (id, None, Vec::new(), 0))
+        .collect();
+    while let Some((id, parent_type, parent_name, depth)) = work.pop() {
+        examined += 1;
+        if examined > MAX_NODES || depth > MAX_DEPTH {
+            return None;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        let Ok(field) = document.get_dictionary(id) else {
+            continue;
+        };
+        let mut name = parent_name.clone();
+        if let Some(local) = field.get(b"T").ok().and_then(|t| t.as_str().ok()) {
+            if !name.is_empty() {
+                name.push(b'.');
+            }
+            name.extend_from_slice(local);
+        }
+        let field_type = field
+            .get(b"FT")
+            .ok()
+            .and_then(|t| t.as_name().ok())
+            .map(<[u8]>::to_vec)
+            .or(parent_type);
+        if let Some(kids) = field.get(b"Kids").ok().and_then(resolve_array) {
+            for kid in kids.iter().rev() {
+                if let Ok(kid) = kid.as_reference() {
+                    work.push((kid, field_type.clone(), name.clone(), depth + 1));
+                }
+            }
+            continue;
+        }
+        let (Some(kind), Ok(value)) = (field_type, field.get(b"V")) else {
+            continue;
+        };
+        if kind == b"Sig"
+            || !matches!(
+                value,
+                Object::String(..) | Object::Array(_) | Object::Name(_)
+            )
+        {
+            continue;
+        }
+        let page = field
+            .get(b"P")
+            .ok()
+            .and_then(|p| p.as_reference().ok())
+            .and_then(|p| page_of.get(&p).copied())
+            .or_else(|| owner_of_annotation.get(&id).copied())
+            .unwrap_or(1);
+        let mut hasher = Sha256::new();
+        bytes(&mut hasher, &name);
+        bytes(&mut hasher, &kind);
+        let mut walker = Worker {
+            document,
+            memo: HashMap::new(),
+            streams: HashMap::new(),
+            decoded: 0,
+        };
+        let mut walk = Walk {
+            stack: Vec::new(),
+            escape: usize::MAX,
+            nodes: 0,
+        };
+        let value = walker.value(value, &mut walk, false).ok()?;
+        hasher.update(value);
+        if let Ok(rect) = field.get(b"Rect") {
+            let rect = walker.value(rect, &mut walk, false).ok()?;
+            hasher.update(rect);
+        }
+        entries
+            .entry(page)
+            .or_default()
+            .push(Digest::from(hasher.finalize()).to_vec());
+    }
+    Some(
+        entries
+            .into_iter()
+            .map(|(page, mut list)| {
+                list.sort();
+                let mut hasher = Sha256::new();
+                hasher.update(b"monight form values v1");
+                for entry in list {
+                    hasher.update(entry);
+                }
+                (page, hasher.finalize().into())
+            })
+            .collect(),
+    )
 }
 
 fn hex(digest: Digest) -> String {
@@ -152,7 +349,7 @@ struct Worker<'a> {
     document: &'a Document,
     /// Digests of objects whose subtree refers to nothing above itself, so they mean the
     /// same wherever they are reached from.
-    memo: HashMap<ObjectId, Digest>,
+    memo: HashMap<(ObjectId, bool), Digest>,
     streams: HashMap<ObjectId, Digest>,
     decoded: u64,
 }
@@ -178,7 +375,7 @@ impl Worker<'_> {
         hasher.update(b"monight page v1");
         hasher.update(b"contents");
         if let Ok(contents) = page.get(b"Contents") {
-            self.contents(contents, &mut hasher);
+            self.contents(contents, &mut hasher, walk)?;
         }
         // Resources, then the boxes, each from the page or the nearest ancestor with one.
         let document = self.document;
@@ -188,7 +385,7 @@ impl Worker<'_> {
             if let Some(value) = inherited(document, id, key) {
                 hasher.update(b"key");
                 hasher.update(key);
-                let digest = self.value(value, walk)?;
+                let digest = self.value(value, walk, false)?;
                 hasher.update(digest);
             }
         }
@@ -197,53 +394,76 @@ impl Worker<'_> {
 
     /// The decoded content streams, one after the other as a reader would run them, whether
     /// they are one stream or several.
-    fn contents(&mut self, contents: &Object, hasher: &mut Sha256) {
+    fn contents(
+        &mut self,
+        contents: &Object,
+        hasher: &mut Sha256,
+        walk: &mut Walk,
+    ) -> Result<(), OverBudget> {
         let document = self.document;
         let Ok((_, resolved)) = document.dereference(contents) else {
             hasher.update(b"missing");
-            return;
+            return Ok(());
         };
         match resolved {
             Object::Array(items) => {
                 for item in items.iter().take(100_000) {
-                    self.content_stream(item, hasher);
+                    self.content_stream(item, hasher, walk)?;
                 }
+                Ok(())
             }
-            _ => self.content_stream(contents, hasher),
+            _ => self.content_stream(contents, hasher, walk),
         }
     }
 
-    fn content_stream(&mut self, item: &Object, hasher: &mut Sha256) {
+    fn content_stream(
+        &mut self,
+        item: &Object,
+        hasher: &mut Sha256,
+        walk: &mut Walk,
+    ) -> Result<(), OverBudget> {
         let document = self.document;
         match document.dereference(item) {
             Ok((_, Object::Stream(stream))) => {
-                let decoded = self.decode(stream);
+                let decoded = self.decode(stream, walk)?;
                 hasher.update(decoded.tag);
                 hasher.update(&*decoded.bytes);
                 hasher.update(b"\n");
             }
             _ => hasher.update(b"missing"),
         }
+        Ok(())
     }
 
-    /// The digest of a value in a dictionary: inline, or the object it refers to.
-    fn value(&mut self, value: &Object, walk: &mut Walk) -> Result<Digest, OverBudget> {
+    /// The digest of a value in a dictionary: inline, or the object it refers to. `named`:
+    /// the value is a dictionary whose keys are names the writer chose.
+    fn value(
+        &mut self,
+        value: &Object,
+        walk: &mut Walk,
+        named: bool,
+    ) -> Result<Digest, OverBudget> {
         match value {
-            Object::Reference(id) => self.reference(*id, walk),
+            Object::Reference(id) => self.reference(*id, walk, named),
             direct => {
                 let mut hasher = Sha256::new();
-                self.write(direct, &mut hasher, walk)?;
+                self.write(direct, &mut hasher, walk, named)?;
                 Ok(hasher.finalize().into())
             }
         }
     }
 
-    fn reference(&mut self, id: ObjectId, walk: &mut Walk) -> Result<Digest, OverBudget> {
+    fn reference(
+        &mut self,
+        id: ObjectId,
+        walk: &mut Walk,
+        named: bool,
+    ) -> Result<Digest, OverBudget> {
         walk.nodes += 1;
         if walk.nodes > MAX_NODES_PER_PAGE {
             return Err(OverBudget);
         }
-        if let Some(digest) = self.memo.get(&id) {
+        if let Some(digest) = self.memo.get(&(id, named)) {
             return Ok(*digest);
         }
         if let Some(position) = walk.stack.iter().rposition(|open| *open == id) {
@@ -259,10 +479,12 @@ impl Worker<'_> {
         };
         if let Object::Dictionary(dictionary) = object {
             // Another page, or the tree above this one: not part of this page's drawing.
-            if matches!(
-                dictionary.get(b"Type").ok().and_then(|t| t.as_name().ok()),
-                Some(b"Page" | b"Pages")
-            ) {
+            if !named
+                && matches!(
+                    dictionary.get(b"Type").ok().and_then(|t| t.as_name().ok()),
+                    Some(b"Page" | b"Pages")
+                )
+            {
                 return Ok(Sha256::digest(b"page tree").into());
             }
         }
@@ -276,7 +498,7 @@ impl Worker<'_> {
         hasher.update(b"object");
         let written = match object {
             Object::Stream(stream) => self.write_stream(Some(id), stream, &mut hasher, walk),
-            other => self.write(other, &mut hasher, walk),
+            other => self.write(other, &mut hasher, walk, named),
         };
         walk.stack.pop();
         let escape = std::mem::replace(&mut walk.escape, outer_escape);
@@ -284,7 +506,7 @@ impl Worker<'_> {
         let digest: Digest = hasher.finalize().into();
         if escape >= position {
             // Every cycle it is part of closes inside it.
-            self.memo.insert(id, digest);
+            self.memo.insert((id, named), digest);
         } else {
             walk.escape = walk.escape.min(escape);
         }
@@ -296,6 +518,7 @@ impl Worker<'_> {
         object: &Object,
         hasher: &mut Sha256,
         walk: &mut Walk,
+        named: bool,
     ) -> Result<(), OverBudget> {
         walk.nodes += 1;
         if walk.nodes > MAX_NODES_PER_PAGE {
@@ -321,26 +544,29 @@ impl Worker<'_> {
                 hasher.update(b"A");
                 hasher.update((items.len() as u64).to_le_bytes());
                 for item in items {
-                    let digest = self.value(item, walk)?;
+                    let digest = self.value(item, walk, false)?;
                     hasher.update(digest);
                 }
             }
             Object::Dictionary(dictionary) => {
-                self.write_dictionary(dictionary, SKIPPED_KEYS, hasher, walk)?;
+                self.write_dictionary(dictionary, named, false, hasher, walk)?;
             }
             Object::Stream(stream) => self.write_stream(None, stream, hasher, walk)?,
             Object::Reference(id) => {
-                let digest = self.reference(*id, walk)?;
+                let digest = self.reference(*id, walk, named)?;
                 hasher.update(digest);
             }
         }
         Ok(())
     }
 
+    /// `named`: the keys are names the writer chose, so none is structural. `own_stream`:
+    /// the dictionary is a stream's own, whose storage keys say how the data is stored.
     fn write_dictionary(
         &mut self,
         dictionary: &Dictionary,
-        skipped: &[&[u8]],
+        named: bool,
+        own_stream: bool,
         hasher: &mut Sha256,
         walk: &mut Walk,
     ) -> Result<(), OverBudget> {
@@ -350,7 +576,8 @@ impl Worker<'_> {
         let mut entries: Vec<(&Vec<u8>, &Object)> = dictionary
             .iter()
             .filter(|(key, _)| {
-                !skipped.contains(&key.as_slice()) && !STORAGE_KEYS.contains(&key.as_slice())
+                let key = key.as_slice();
+                named || !(SKIPPED_KEYS.contains(&key) || own_stream && STORAGE_KEYS.contains(&key))
             })
             .collect();
         entries.sort_by(|a, b| a.0.cmp(b.0));
@@ -358,7 +585,8 @@ impl Worker<'_> {
         hasher.update((entries.len() as u64).to_le_bytes());
         for (key, value) in entries {
             bytes(hasher, key);
-            let digest = self.value(value, walk)?;
+            let names_inside = !named && NAME_MAPS.contains(&key.as_slice());
+            let digest = self.value(value, walk, names_inside)?;
             hasher.update(digest);
         }
         Ok(())
@@ -372,11 +600,11 @@ impl Worker<'_> {
         walk: &mut Walk,
     ) -> Result<(), OverBudget> {
         hasher.update(b"T");
-        self.write_dictionary(&stream.dict, SKIPPED_KEYS, hasher, walk)?;
+        self.write_dictionary(&stream.dict, false, true, hasher, walk)?;
         let data = match id.and_then(|id| self.streams.get(&id).copied()) {
             Some(known) => known,
             None => {
-                let decoded = self.decode(stream);
+                let decoded = self.decode(stream, walk)?;
                 let mut data = Sha256::new();
                 data.update(decoded.tag);
                 data.update(&*decoded.bytes);
@@ -394,14 +622,21 @@ impl Worker<'_> {
     /// The stream's content without its storage: with the generic filters undone, so it is
     /// the same whichever way a writer compressed it. A stream that cannot be decoded within
     /// the budget, or that ends in an image filter, is taken as stored, together with the
-    /// filters left over.
-    fn decode<'s>(&mut self, stream: &'s Stream) -> Decoded<'s> {
+    /// filters left over and their parameters, hashed as values (a reference to the JBIG2
+    /// globals means the globals, not their object number).
+    fn decode<'s>(
+        &mut self,
+        stream: &'s Stream,
+        walk: &mut Walk,
+    ) -> Result<Decoded<'s>, OverBudget> {
+        let document = self.document;
         let filters: Vec<&[u8]> = stream.filters().unwrap_or_default();
         let generic = filters
             .iter()
             .take_while(|name| GENERIC_FILTERS.contains(name))
             .count();
         let rest = &filters[generic..];
+        let parameters = stream.dict.get(b"DecodeParms").ok();
         let tag = if rest.is_empty() {
             Vec::new()
         } else {
@@ -411,16 +646,16 @@ impl Worker<'_> {
                 tag.extend_from_slice(name);
                 tag.push(b' ');
             }
-            if let Ok(parameters) = stream.dict.get(b"DecodeParms") {
-                tag.extend_from_slice(format!("{parameters:?}").as_bytes());
+            if let Some(parameters) = parameters {
+                tag.extend_from_slice(&self.value(parameters, walk, false)?);
             }
             tag
         };
         if generic == 0 {
-            return Decoded {
+            return Ok(Decoded {
                 tag,
                 bytes: std::borrow::Cow::Borrowed(&stream.content),
-            };
+            });
         }
         let mut dictionary = Dictionary::new();
         dictionary.set(
@@ -432,8 +667,18 @@ impl Worker<'_> {
                     .collect(),
             ),
         );
-        if let Ok(parameters) = stream.dict.get(b"DecodeParms") {
-            dictionary.set("DecodeParms", parameters.clone());
+        // The decoder reads the parameters as a dictionary: one written as a reference, or
+        // as a list with one entry per filter, is read the same way as a direct dictionary.
+        let first_parameters = parameters.and_then(|parameters| {
+            let resolved = document.dereference(parameters).ok()?.1;
+            let first = match resolved {
+                Object::Array(items) => document.dereference(items.first()?).ok()?.1,
+                other => other,
+            };
+            first.as_dict().ok().cloned()
+        });
+        if let Some(parameters) = first_parameters {
+            dictionary.set("DecodeParms", Object::Dictionary(parameters));
         }
         let limit = MAX_STREAM_BYTES.min(MAX_DECODED_BYTES.saturating_sub(self.decoded) as usize);
         let partial = Stream {
@@ -442,7 +687,7 @@ impl Worker<'_> {
             allows_compression: false,
             start_position: None,
         };
-        match partial.decompressed_content_with_limit(limit) {
+        Ok(match partial.decompressed_content_with_limit(limit) {
             Ok(decoded) => {
                 self.decoded += decoded.len() as u64;
                 Decoded {
@@ -458,7 +703,7 @@ impl Worker<'_> {
                     bytes: std::borrow::Cow::Borrowed(&stream.content),
                 }
             }
-        }
+        })
     }
 }
 

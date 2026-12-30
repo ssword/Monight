@@ -170,6 +170,10 @@ pub struct PageFingerprint {
     pub content: Option<String>,
     /// The page's rotation in degrees (0, 90, 180 or 270), inherited ones included.
     pub rotation: u16,
+    /// Digest of the form field values on the page, which a Text Layer page's Markdown holds
+    /// and a recognized page's does not. `None` when the page has no filled-in field.
+    #[serde(default)]
+    pub form: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

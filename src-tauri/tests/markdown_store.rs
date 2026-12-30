@@ -998,6 +998,344 @@ fn a_page_nested_past_the_budget_is_converted_but_never_stored() {
     assert_eq!(counts(&convert(&converter, &deep, None)), (2, 1));
 }
 
+// ---- review fixes: names, filter parameters, forms and links, identity ----
+
+/// Page 2 of the built Document with `change` applied to its resource dictionary.
+fn with_page_resources(change: impl FnOnce(&mut Document, &mut Dictionary)) -> Vec<u8> {
+    let (mut document, ids) = built(&LINES, false, "Helvetica");
+    let mut resources = document
+        .get_dictionary(ids[1])
+        .unwrap()
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .clone();
+    change(&mut document, &mut resources);
+    document
+        .get_dictionary_mut(ids[1])
+        .unwrap()
+        .set("Resources", resources);
+    save(document)
+}
+
+fn named_resource(kind: &str, name: &str, variant: u8) -> Vec<u8> {
+    with_page_resources(|document, resources| match kind {
+        "font" => {
+            let font = document.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1",
+                "BaseFont" => Object::Name(format!("Face{variant}").into_bytes()),
+            });
+            let mut fonts = resources.get(b"Font").unwrap().as_dict().unwrap().clone();
+            fonts.set(name, font);
+            resources.set("Font", fonts);
+        }
+        "image" => {
+            let image = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+                    "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+                },
+                vec![variant],
+            ));
+            resources.set("XObject", dictionary! { name => image });
+        }
+        _ => {
+            let glyph = document.add_object(Stream::new(dictionary! {}, vec![b'0' + variant]));
+            let font = document.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type3",
+                "FontBBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                "FontMatrix" => vec![0.1.into(), 0.into(), 0.into(), 0.1.into(), 0.into(), 0.into()],
+                "CharProcs" => dictionary! { name => glyph },
+                "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => vec![97.into(), Object::Name(name.as_bytes().to_vec())] },
+                "FirstChar" => 97, "LastChar" => 97, "Widths" => vec![10.into()],
+            });
+            let mut fonts = resources.get(b"Font").unwrap().as_dict().unwrap().clone();
+            fonts.set("T3", font);
+            resources.set("Font", fonts);
+        }
+    })
+}
+
+#[test]
+fn a_resource_is_part_of_the_page_whatever_its_name() {
+    // Names in a resource dictionary are the writer's choice: /P, /First or /DL are names there
+    // and not the keys they are elsewhere.
+    for kind in ["font", "image", "glyph"] {
+        for name in [
+            "P",
+            "First",
+            "Last",
+            "Next",
+            "Prev",
+            "Parent",
+            "Annots",
+            "DL",
+            "Length",
+            "Filter",
+            "DecodeParms",
+            "Metadata",
+            "Popup",
+            "Thumb",
+            "StructParent",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let converter = storing(home.path());
+            assert_eq!(
+                counts(&convert(&converter, &named_resource(kind, name, 0), None)),
+                (0, 3)
+            );
+            assert_eq!(
+                counts(&convert(&converter, &named_resource(kind, name, 1), None)),
+                (2, 1),
+                "{kind} named /{name}"
+            );
+        }
+    }
+}
+
+fn with_jbig2_image(globals: &[u8], renumber: bool) -> Vec<u8> {
+    let bytes = with_page_resources(|document, resources| {
+        let globals = document.add_object(Stream::new(dictionary! {}, globals.to_vec()));
+        let image = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 8, "Height" => 8,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 1,
+                "Filter" => "JBIG2Decode",
+                "DecodeParms" => dictionary! { "JBIG2Globals" => globals },
+            },
+            b"not really jbig2 data".to_vec(),
+        ));
+        resources.set("XObject", dictionary! { "Scan" => image });
+    });
+    if renumber {
+        rewritten(&bytes, false)
+    } else {
+        bytes
+    }
+}
+
+#[test]
+fn an_image_filters_parameters_count_by_value_and_not_by_object_number() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    convert(&converter, &with_jbig2_image(b"globals one", false), None);
+    // A save that renumbers every object keeps the page.
+    assert_eq!(
+        counts(&convert(
+            &converter,
+            &with_jbig2_image(b"globals one", true),
+            None
+        )),
+        (3, 0)
+    );
+    // Other globals are another image.
+    assert_eq!(
+        counts(&convert(
+            &converter,
+            &with_jbig2_image(b"globals two", false),
+            None
+        )),
+        (2, 1)
+    );
+}
+
+/// The PDF with an AcroForm text field on `page`, holding `value`.
+fn with_field(pdf: &[u8], page: u32, name: &str, value: &str) -> Vec<u8> {
+    let mut document = load(pdf);
+    let page_id = document.get_pages()[&page];
+    let field = document.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx",
+        "T" => Object::string_literal(name), "V" => Object::string_literal(value),
+        "Rect" => vec![72.into(), 600.into(), 300.into(), 620.into()], "P" => page_id,
+    });
+    append_annotation(&mut document, page_id, field);
+    let form = dictionary! { "Fields" => vec![Object::Reference(field)] };
+    let root = document
+        .trailer
+        .get(b"Root")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    document
+        .get_dictionary_mut(root)
+        .unwrap()
+        .set("AcroForm", form);
+    save(document)
+}
+
+fn append_annotation(
+    document: &mut Document,
+    page: lopdf_helper::ObjectId,
+    annotation: lopdf_helper::ObjectId,
+) {
+    let existing = document
+        .get_dictionary(page)
+        .unwrap()
+        .get(b"Annots")
+        .ok()
+        .and_then(|a| document.dereference(a).ok().map(|(_, o)| o.clone()));
+    let mut list = existing
+        .and_then(|o| o.as_array().ok().cloned())
+        .unwrap_or_default();
+    list.push(Object::Reference(annotation));
+    document
+        .get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", list);
+}
+
+fn with_link(pdf: &[u8], page: u32, uri: &str) -> Vec<u8> {
+    let mut document = load(pdf);
+    let page_id = document.get_pages()[&page];
+    let link = document.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Link",
+        "Rect" => vec![72.into(), 698.into(), 200.into(), 716.into()],
+        "A" => dictionary! { "S" => "URI", "URI" => Object::string_literal(uri) },
+    });
+    append_annotation(&mut document, page_id, link);
+    save(document)
+}
+
+fn markdown_of(rendition: &Rendition) -> String {
+    rendition
+        .pages
+        .iter()
+        .map(|p| p.markdown.as_str())
+        .collect()
+}
+
+#[test]
+fn a_filled_in_form_field_reaches_the_markdown_and_changes_the_page() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let alice = convert(
+        &converter,
+        &with_field(&report(), 1, "owner", "Alice Harbour"),
+        None,
+    );
+    assert!(
+        markdown_of(&alice).contains("Alice Harbour"),
+        "{}",
+        markdown_of(&alice)
+    );
+    let bob = convert(
+        &converter,
+        &with_field(&report(), 1, "owner", "Bob Quay"),
+        None,
+    );
+    assert_eq!(counts(&bob), (2, 1));
+    assert!(markdown_of(&bob).contains("Bob Quay"));
+    assert!(!markdown_of(&bob).contains("Alice Harbour"));
+    assert_eq!(
+        counts(&convert(
+            &converter,
+            &with_field(&report(), 1, "owner", "Bob Quay"),
+            None
+        )),
+        (3, 0)
+    );
+}
+
+/// pdf-inspector 1.27.2 collects Link annotations but writes none of them into its Markdown, so
+/// a link target does not make a page out of date. When an update starts writing links, this
+/// fails: add the links' targets and boxes to the form digest in `page_fingerprint` then.
+#[test]
+fn link_targets_do_not_reach_the_markdown_so_they_do_not_change_the_page() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let first = convert(
+        &converter,
+        &with_link(&built_bytes(), 2, "https://example.org/one"),
+        None,
+    );
+    assert!(
+        !markdown_of(&first).contains("example.org"),
+        "{}",
+        markdown_of(&first)
+    );
+    let second = convert(
+        &converter,
+        &with_link(&built_bytes(), 2, "https://example.org/two"),
+        None,
+    );
+    assert_eq!(counts(&second), (3, 0));
+}
+
+#[test]
+fn highlights_notes_and_free_text_still_do_not_matter() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let linked = with_link(
+        &with_field(&report(), 1, "owner", "Alice"),
+        2,
+        "https://example.org/a",
+    );
+    convert(&converter, &linked, None);
+    let mut document = load(&linked);
+    let page = document.get_pages()[&1];
+    for (subtype, extra) in [
+        ("Highlight", "marked"),
+        ("Text", "a note"),
+        ("FreeText", "typed"),
+    ] {
+        let annotation = document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => subtype,
+            "Rect" => vec![10.into(), 10.into(), 90.into(), 30.into()],
+            "Contents" => Object::string_literal(extra),
+            "QuadPoints" => vec![10.into(), 30.into(), 90.into(), 30.into(), 10.into(), 10.into(), 90.into(), 10.into()],
+            "A" => dictionary! { "S" => "URI", "URI" => Object::string_literal("https://ignored.example") },
+        });
+        append_annotation(&mut document, page, annotation);
+    }
+    assert_eq!(counts(&convert(&converter, &save(document), None)), (3, 0));
+}
+
+#[test]
+fn a_changed_form_field_does_not_repeat_ocr_on_a_page_that_was_recognized() {
+    // Recognition renders the page without its form fields, so their values are not in it.
+    let home = tempfile::tempdir().unwrap();
+    let converter = recognizing(home.path()).recognizing_every_page();
+    let filled = |value: &str| with_field(&report(), 1, "owner", value);
+    let first = convert_ocr(&converter, &filled("Alice"), Some(&[1]));
+    assert_eq!(counts(&first), (0, 1));
+    assert_eq!(first.pages[0].source, Some(PageSource::RecognizedText));
+    assert_eq!(
+        counts(&convert_ocr(&converter, &filled("Bob"), Some(&[1]))),
+        (1, 0)
+    );
+}
+
+#[test]
+fn a_document_is_told_apart_by_all_its_pages_and_not_by_how_it_is_filled_in_or_turned() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let id = |pdf: &[u8]| convert(&converter, pdf, None).document.unwrap();
+    let base = id(&built_bytes());
+    // Same first page and page count, another last page.
+    let other = save(
+        built(
+            &[
+                "First page about harbours",
+                "Second page about tides",
+                "A different third",
+            ],
+            false,
+            "Helvetica",
+        )
+        .0,
+    );
+    assert_ne!(id(&other), base);
+    // The same pages written differently, filled in, linked or turned are the same Document.
+    assert_eq!(id(&rewritten(&built_bytes(), true)), base);
+    assert_eq!(id(&with_field(&built_bytes(), 2, "a", "b")), base);
+    assert_eq!(
+        id(&with_link(&built_bytes(), 3, "https://example.org")),
+        base
+    );
+    assert_eq!(id(&with_rotation(&built_bytes(), 1, 90)), base);
+}
+
 // ---- overhead on a long Document (run by hand: cargo test --test markdown_store -- --ignored --nocapture) ----
 
 /// 600 pages of about 60 lines each, sharing a font that carries 1 MB of data, as a book would.
