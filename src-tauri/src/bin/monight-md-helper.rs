@@ -5,6 +5,7 @@
 //! Everything arrives on stdin: no path, password or document content is ever on the
 //! command line. Output is only protocol events; diagnostics are not written.
 
+#[allow(dead_code)]
 #[path = "../markdown_protocol.rs"]
 mod protocol;
 

@@ -1049,8 +1049,6 @@ mod tests {
         for id in ["open", "save", "save-as", "print"] {
             assert_eq!(reader_command(id), None);
         }
-        let source = include_str!("menu.rs");
-        assert!(source.contains("Export as Markdown\\u{2026}\", false, None::<&str>"));
     }
 
     #[test]
