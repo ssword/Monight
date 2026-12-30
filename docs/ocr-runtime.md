@@ -21,3 +21,8 @@ download functions. The helper finds the files only in the app's own resources, 
 
 Updating a pin: change the entries in the script, run it, and update `THIRD-PARTY-LICENSES.txt` and the model identity (a new model
 set also needs `OCR_HANDLING` in the helper raised so stored pages are converted again).
+
+On macOS the app is signed ad hoc with the hardened runtime. Such a signature has no team, so macOS would refuse to load PDFium and
+ONNX Runtime; `src-tauri/Entitlements.plist` allows it by turning library validation off. Signing releases with a Developer ID would make
+the entitlement unnecessary. `scripts/check-packaged-converter.mjs` runs the converter from inside each finished package in both packaging
+workflows, and checks this entitlement separately, because a CI Mac may not enforce the rule.

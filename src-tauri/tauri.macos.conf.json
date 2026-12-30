@@ -30,6 +30,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "14.0",
+      "entitlements": "Entitlements.plist",
       "frameworks": ["ocr-native/libpdfium.dylib", "ocr-native/libonnxruntime.1.27.0.dylib"]
     }
   }
