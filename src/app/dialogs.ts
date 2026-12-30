@@ -1,6 +1,7 @@
 import { type PageRangeResult, parsePageRange } from '../reader/page-range';
 import type { UnsavedDocumentChoice, UnsavedDocumentRequest } from '../reader/reader-actions';
 import type { RecoveryDraftChoice, RecoveryDraftRequest } from '../reader/recovery-drafts';
+import { pagesLabel } from './markdown-notices';
 
 export type PasswordRequestReason = 'required' | 'incorrect';
 
@@ -192,7 +193,7 @@ export function requestMarkdownExportRange({
     throw new Error('Export as Markdown dialog is incomplete');
   }
 
-  const pages = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`;
+  const pages = pagesLabel(pageCount);
   if (summary)
     summary.textContent = `${fileName} has ${pages}. Choose which to export as Markdown.`;
   if (allLabel) allLabel.textContent = `All pages (${pageCount})`;

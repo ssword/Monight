@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { AutomaticOutcome } from '../reader/automatic-conversion';
 import {
+  MARKDOWN_CONVERSION_ERROR_CODES,
   MarkdownConversionError,
   type MarkdownConversionErrorCode,
   type MarkdownConversionOutcome,
@@ -18,18 +19,6 @@ interface ProgressChannel {
 
 type InvokeCommand = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
-const CODES: readonly MarkdownConversionErrorCode[] = [
-  'copyProhibited',
-  'passwordRequired',
-  'incorrectPassword',
-  'unreadable',
-  'crashed',
-  'timedOut',
-  'unavailable',
-  'writeFailed',
-  'cancelled',
-];
-
 const CANCELLED = 'The conversion was cancelled.';
 
 /** The native commands answer a failure with `{ code, message }`; anything else is unavailable. */
@@ -37,7 +26,10 @@ function conversionError(error: unknown): MarkdownConversionError {
   if (error instanceof MarkdownConversionError) return error;
   if (typeof error === 'object' && error !== null) {
     const { code, message } = error as { code?: unknown; message?: unknown };
-    if (typeof message === 'string' && CODES.includes(code as MarkdownConversionErrorCode)) {
+    if (
+      typeof message === 'string' &&
+      (MARKDOWN_CONVERSION_ERROR_CODES as readonly unknown[]).includes(code)
+    ) {
       return new MarkdownConversionError(code as MarkdownConversionErrorCode, message);
     }
   }

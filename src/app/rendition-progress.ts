@@ -4,15 +4,15 @@
  * pages are arriving, and speaks through a polite live region at the start, each quarter
  * and on cancelling, not on every page.
  */
+
 import type { RenditionActivity, RenditionCoordinator } from '../reader/rendition-coordinator';
+import { pagesLabel } from './markdown-notices';
 
 export interface RenditionProgressOptions {
   readonly coordinator: RenditionCoordinator;
   /** Where focus goes when the card disappears while focus is on its Cancel button. */
   readonly restoreFocus: () => void;
 }
-
-const pages = (count: number): string => `${count} ${count === 1 ? 'page' : 'pages'}`;
 
 export function mountRenditionProgress({
   coordinator,
@@ -61,22 +61,22 @@ export function mountRenditionProgress({
       bar.max = 1;
       detail.textContent = cancelling
         ? 'Stopping…'
-        : `Reading the text of ${pages(count)}. This can take a moment.`;
+        : `Reading the text of ${pagesLabel(count)}. This can take a moment.`;
     } else {
       bar.max = count;
       bar.value = done;
-      const text = `${done} of ${pages(count)}`;
+      const text = `${done} of ${pagesLabel(count)}`;
       bar.setAttribute('aria-valuetext', text);
       detail.textContent = cancelling ? 'Stopping…' : text;
     }
     if (!announcedStart) {
       announcedStart = true;
-      say(`${activity.label}. ${pages(count)}.`);
+      say(`${activity.label}. ${pagesLabel(count)}.`);
     }
     const quarter = count > 0 ? Math.floor((done / count) * 4) : 0;
     if (!cancelling && quarter > announcedQuarter && quarter < 4) {
       announcedQuarter = quarter;
-      say(`${quarter * 25}% done. ${done} of ${pages(count)}.`);
+      say(`${quarter * 25}% done. ${done} of ${pagesLabel(count)}.`);
     }
     if (cancelling && !announcedCancelling) {
       announcedCancelling = true;

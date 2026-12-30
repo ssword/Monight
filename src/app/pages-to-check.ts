@@ -5,6 +5,7 @@
  * consecutive pages into ranges so hundreds of pages stay short. Each range is a button that
  * goes to its first page.
  */
+import { pagesLabel } from './markdown-notices';
 
 export interface PagesToCheck {
   readonly filePath: string;
@@ -39,8 +40,6 @@ export function pageRanges(pages: readonly number[]): PageRangeSpan[] {
   }
   return ranges;
 }
-
-const pagesLabel = (count: number): string => `${count} ${count === 1 ? 'page' : 'pages'}`;
 
 function groupElement(
   heading: string,

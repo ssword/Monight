@@ -15,9 +15,11 @@ export interface RenditionJobContext {
   report(done: number): void;
 }
 
+export type RenditionJobKind = 'export' | 'convert';
+
 export interface RenditionJob<T> {
   /** What kind of work this is, for callers that treat kinds differently. */
-  readonly kind: string;
+  readonly kind: RenditionJobKind;
   /** Fit to show the reader, such as "Exporting Report as Markdown". */
   readonly label: string;
   /** The Document the job belongs to: closing it cancels the job; switching away does not. */
@@ -34,7 +36,7 @@ export type RenditionActivity =
   | { readonly status: 'idle' }
   | {
       readonly status: 'running';
-      readonly kind: string;
+      readonly kind: RenditionJobKind;
       readonly label: string;
       readonly documentPath: string;
       /** Null until the job has said how many pages it will convert. */
