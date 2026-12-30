@@ -812,9 +812,6 @@ impl Converter {
                 return Err(failure);
             };
             crashes += 1;
-            if crashes > MAX_CRASHES {
-                return Err(failure);
-            }
             let order: Vec<u32> = pending
                 .clone()
                 .unwrap_or_else(|| (1..=page_count).collect());
@@ -822,9 +819,22 @@ impl Converter {
                 return Err(failure);
             };
             earlier.append(&mut collected.pages);
+            // No more runs: what is left is not tried, so the whole request stays bounded. With
+            // nothing converted there is no rendition to give, only the failure.
+            let given_up = crashes > MAX_CRASHES;
+            if given_up && base == 0 && earlier.iter().all(|p| p.status != PageStatus::Converted) {
+                return Err(failure);
+            }
             // Not passed to `on_page`: a page that failed this way is tried again next time.
             earlier.push(unconverted(culprit, PageStatus::Failed));
             let rest = order[position + 1..].to_vec();
+            if given_up {
+                earlier.extend(
+                    rest.iter()
+                        .map(|&page| unconverted(page, PageStatus::Failed)),
+                );
+                return Ok(collected.into_rendition(earlier));
+            }
             if rest.is_empty() {
                 return Ok(collected.into_rendition(earlier));
             }
@@ -1010,7 +1020,8 @@ impl Converter {
     }
 }
 
-/// Helper runs that stop on a page and are started again for the pages after it.
+/// Helper runs that stop on a page and are started again for the pages after it. The page
+/// after that many is failed along with every page left.
 const MAX_CRASHES: u32 = 3;
 
 /// What one helper run is asked for beyond the request itself.
