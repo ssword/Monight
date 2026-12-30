@@ -1,0 +1,390 @@
+//! Markdown Rendition: Monight's Markdown version of a Document, derived page by page.
+//!
+//! One module owns conversion (in the separate `monight-md-helper` process, with memory and
+//! time limits), the exported `.md` file, and the refusals a reader must be told about.
+//! Callers pass the saved PDF's bytes and ask for a rendition or an export. Page routing,
+//! the helper protocol and the platform limits stay in here. Stored renditions, OCR and
+//! page ranges join this module in later tickets and use the same entry points.
+
+use crate::markdown_protocol::{
+    Event, Limits, Mode, PageStatus, Refusal, Request, PROTOCOL_VERSION,
+};
+pub use crate::markdown_protocol::{PageSource, RenditionPage};
+use serde::Serialize;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+pub const HELPER_NAME: &str = if cfg!(windows) { "monight-md-helper.exe" } else { "monight-md-helper" };
+
+/// Why a conversion did not produce a rendition. `code` is stable for the frontend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvertError {
+    /// The PDF prohibits copying; Monight does not convert it.
+    CopyProhibited,
+    /// The PDF needs a password. Export of these opens in a later ticket.
+    PasswordRequired,
+    /// The converter could not read the PDF.
+    Unreadable,
+    /// The helper stopped abnormally: a crash, or memory or CPU past its limit.
+    Crashed,
+    /// The helper ran past its wall-clock limit and was stopped.
+    TimedOut,
+    /// The helper could not be started or talked to.
+    Unavailable(String),
+    /// The `.md` file could not be written.
+    Write(String),
+}
+
+impl ConvertError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::CopyProhibited => "copyProhibited",
+            Self::PasswordRequired => "passwordRequired",
+            Self::Unreadable => "unreadable",
+            Self::Crashed => "crashed",
+            Self::TimedOut => "timedOut",
+            Self::Unavailable(_) => "unavailable",
+            Self::Write(_) => "writeFailed",
+        }
+    }
+}
+
+impl std::fmt::Display for ConvertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CopyProhibited => f.write_str("This PDF prohibits copying its text, so it can't be converted to Markdown."),
+            Self::PasswordRequired => f.write_str("This PDF is password-protected. Exporting protected PDFs as Markdown isn't supported yet."),
+            Self::Unreadable => f.write_str("Monight couldn't read this PDF's text."),
+            Self::Crashed => f.write_str("The converter stopped unexpectedly or used too much memory. This PDF could not be converted."),
+            Self::TimedOut => f.write_str("Converting this PDF took too long and was stopped."),
+            Self::Unavailable(detail) => write!(f, "The converter could not be started: {detail}"),
+            Self::Write(detail) => write!(f, "The Markdown file could not be saved: {detail}"),
+        }
+    }
+}
+
+impl Serialize for ConvertError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("ConvertError", 2)?;
+        state.serialize_field("code", self.code())?;
+        state.serialize_field("message", &self.to_string())?;
+        state.end()
+    }
+}
+
+/// A Document's rendition: every requested page, in order.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rendition {
+    pub page_count: u32,
+    pub converter: String,
+    pub pages: Vec<RenditionPage>,
+}
+
+impl Rendition {
+    /// The exported file's text: one hidden marker per page, then the page's Markdown.
+    pub fn markdown_file(&self) -> String {
+        let mut out = String::new();
+        for page in &self.pages {
+            let marker = match (page.status, page.source) {
+                (PageStatus::Converted, Some(PageSource::RecognizedText)) => format!("<!-- Page {} (OCR) -->", page.page),
+                (PageStatus::Converted, _) => format!("<!-- Page {} -->", page.page),
+                _ => format!("<!-- Page {} (could not be converted) -->", page.page),
+            };
+            out.push_str(&marker);
+            out.push_str("\n\n");
+            if page.status == PageStatus::Converted && !page.markdown.is_empty() {
+                out.push_str(&page.markdown);
+                out.push_str("\n\n");
+            }
+        }
+        out
+    }
+
+    pub fn not_converted_pages(&self) -> Vec<u32> {
+        self.pages.iter().filter(|p| p.status != PageStatus::Converted).map(|p| p.page).collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportOutcome {
+    pub page_count: u32,
+    pub not_converted: Vec<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Converter {
+    helper: PathBuf,
+}
+
+impl Converter {
+    pub fn new(helper: PathBuf) -> Self {
+        Self { helper }
+    }
+
+    /// The helper bundled next to the app's executable.
+    pub fn beside_executable() -> Result<Self, ConvertError> {
+        let exe = std::env::current_exe().map_err(|e| ConvertError::Unavailable(e.to_string()))?;
+        let helper = exe.with_file_name(HELPER_NAME);
+        if helper.is_file() {
+            Ok(Self::new(helper))
+        } else {
+            Err(ConvertError::Unavailable("the converter is missing from this installation".into()))
+        }
+    }
+
+    /// Debug builds only: ask the helper to misbehave, to test crash and limit handling.
+    /// Release builds have neither this method nor the helper code behind it.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn convert_with_test_hook(&self, pdf: &[u8], limits: Limits, hook: &str) -> Result<Rendition, ConvertError> {
+        self.run(pdf, None, limits, Some(hook))
+    }
+
+    /// Converts the given 1-based pages (`None`: all) of a saved PDF.
+    pub fn convert(&self, pdf: &[u8], pages: Option<&[u32]>, limits: Limits) -> Result<Rendition, ConvertError> {
+        self.run(pdf, pages, limits, None)
+    }
+
+    /// Converts the PDF and writes the `.md` file. Nothing is written unless every
+    /// page converted without error, and an existing file is replaced only at the end.
+    pub fn export(&self, pdf: &[u8], pages: Option<&[u32]>, limits: Limits, destination: &Path) -> Result<ExportOutcome, ConvertError> {
+        let rendition = self.convert(pdf, pages, limits)?;
+        write_atomic(destination, rendition.markdown_file().as_bytes())?;
+        Ok(ExportOutcome { page_count: rendition.pages.len() as u32, not_converted: rendition.not_converted_pages() })
+    }
+
+    fn run(&self, pdf: &[u8], pages: Option<&[u32]>, limits: Limits, test_hook: Option<&str>) -> Result<Rendition, ConvertError> {
+        #[cfg(not(debug_assertions))]
+        let test_hook: Option<&str> = {
+            let _ = test_hook;
+            None
+        };
+        let request = Request {
+            version: PROTOCOL_VERSION,
+            mode: Mode::TextLayer,
+            pages: pages.map(<[u32]>::to_vec),
+            limits,
+            pdf_length: pdf.len() as u64,
+            test_hook: test_hook.map(str::to_owned),
+        };
+        let workdir = tempfile::tempdir().map_err(|e| ConvertError::Unavailable(e.to_string()))?;
+        // The PDF is hostile: no path, password or content on the command line, and the
+        // environment holds only what bounds the helper's thread and arena counts.
+        let mut command = Command::new(&self.helper);
+        command
+            .env_clear()
+            .env("RAYON_NUM_THREADS", "2")
+            .env("MALLOC_ARENA_MAX", "2")
+            .current_dir(workdir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = command.spawn().map_err(|e| ConvertError::Unavailable(e.to_string()))?;
+        let guard = platform::contain(&child, &limits);
+        if guard.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ConvertError::Unavailable("memory limits could not be applied".into()));
+        }
+        let outcome = self.exchange(&mut child, pdf, &request, &limits);
+        let _ = child.kill();
+        let status = child.wait().ok();
+        drop(guard);
+        outcome.and_then(|collected| collected.finish(status))
+    }
+
+    fn exchange(&self, child: &mut Child, pdf: &[u8], request: &Request, limits: &Limits) -> Result<Collected, ConvertError> {
+        let mut stdin = child.stdin.take().ok_or_else(|| ConvertError::Unavailable("no input pipe".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| ConvertError::Unavailable("no output pipe".into()))?;
+        let header = serde_json::to_string(request).map_err(|e| ConvertError::Unavailable(e.to_string()))?;
+        let deadline = Instant::now() + Duration::from_secs(limits.wall_seconds);
+        let (events, incoming) = mpsc::channel::<Event>();
+        let mut collected = Collected::default();
+        let mut verdict: Option<ConvertError> = None;
+        std::thread::scope(|scope| {
+            // Writing and reading run apart so a full pipe in either direction cannot deadlock.
+            scope.spawn(move || {
+                let _ = stdin.write_all(header.as_bytes()).and_then(|()| stdin.write_all(b"\n")).and_then(|()| stdin.write_all(pdf));
+            });
+            scope.spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Ok(event) = serde_json::from_str::<Event>(&line) {
+                        if events.send(event).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+            loop {
+                let slice = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
+                match incoming.recv_timeout(slice) {
+                    Ok(event) => collected.accept(event),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if Instant::now() >= deadline {
+                            verdict = Some(ConvertError::TimedOut);
+                        } else if platform::over_limit(child, limits) {
+                            verdict = Some(ConvertError::Crashed);
+                        }
+                        if verdict.is_some() {
+                            let _ = child.kill();
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = child.kill();
+        });
+        match verdict {
+            Some(error) => Err(error),
+            None => Ok(collected),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Collected {
+    page_count: Option<u32>,
+    converter: String,
+    pages: Vec<RenditionPage>,
+    refused: Option<Refusal>,
+    done: bool,
+}
+
+impl Collected {
+    fn accept(&mut self, event: Event) {
+        match event {
+            Event::Document { page_count, converter } => {
+                self.page_count = Some(page_count);
+                self.converter = converter;
+            }
+            Event::Page(page) => self.pages.push(page),
+            Event::Refused { reason } => self.refused = Some(reason),
+            Event::Done => self.done = true,
+        }
+    }
+
+    fn finish(self, _status: Option<std::process::ExitStatus>) -> Result<Rendition, ConvertError> {
+        if let Some(reason) = self.refused {
+            return Err(match reason {
+                Refusal::CopyProhibited => ConvertError::CopyProhibited,
+                Refusal::PasswordRequired => ConvertError::PasswordRequired,
+                Refusal::Unreadable => ConvertError::Unreadable,
+            });
+        }
+        match (self.done, self.page_count) {
+            // Without the final marker the helper died mid-run, whatever pages arrived.
+            (true, Some(page_count)) => Ok(Rendition { page_count, converter: self.converter, pages: self.pages }),
+            _ => Err(ConvertError::Crashed),
+        }
+    }
+}
+
+/// Writes next to the destination and renames over it, so a failure leaves no partial
+/// file and an existing file is replaced all at once or not at all.
+fn write_atomic(destination: &Path, bytes: &[u8]) -> Result<(), ConvertError> {
+    let fail = |e: &dyn std::fmt::Display| ConvertError::Write(e.to_string());
+    let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut staged = tempfile::Builder::new().prefix(".monight-export-").tempfile_in(parent).map_err(|e| fail(&e))?;
+    staged.write_all(bytes).map_err(|e| fail(&e))?;
+    staged.as_file().sync_all().map_err(|e| fail(&e))?;
+    // On error the staged file is removed when `staged` drops.
+    staged.persist(destination).map_err(|e| fail(&e.error))?;
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    pub struct Guard;
+    /// Unix limits are applied by the helper itself at start-up (`setrlimit`).
+    pub fn contain(_child: &Child, _limits: &Limits) -> Result<Guard, ()> {
+        Ok(Guard)
+    }
+    /// macOS does not enforce `RLIMIT_DATA`, so the app samples the helper's footprint.
+    pub fn over_limit(child: &Child, limits: &Limits) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let pid = child.id() as i32;
+            // SAFETY: proc_pidinfo fills at most `size` bytes of a zeroed plain struct.
+            let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+            let written = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&mut info as *mut libc::proc_taskinfo).cast(), size) };
+            return written == size && info.pti_resident_size > limits.memory_bytes;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (child, limits);
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        JOB_OBJECT_LIMIT_PROCESS_TIME,
+    };
+
+    pub struct Guard(HANDLE);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from CreateJobObjectW and is closed once.
+            // KILL_ON_JOB_CLOSE ends the helper if it is still running.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Puts the helper in a Job Object with a commit limit and a CPU limit. The helper is
+    /// blocked reading stdin, which the app has not written to yet, so it cannot allocate
+    /// before the limit applies.
+    pub fn contain(child: &Child, limits: &Limits) -> Result<Guard, ()> {
+        // SAFETY: plain Win32 calls with a zeroed, fully initialised info struct.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(());
+            }
+            let guard = Guard(job);
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_TIME;
+            info.BasicLimitInformation.PerProcessUserTimeLimit = (limits.cpu_seconds as i64).saturating_mul(10_000_000);
+            info.ProcessMemoryLimit = limits.memory_bytes as usize;
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) == 0 {
+                return Err(());
+            }
+            Ok(guard)
+        }
+    }
+
+    pub fn over_limit(_child: &Child, _limits: &Limits) -> bool {
+        false
+    }
+}

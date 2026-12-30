@@ -14,6 +14,8 @@ mod commands;
 mod document_intake;
 #[cfg(test)]
 mod external_reader_contract;
+pub mod markdown_protocol;
+pub mod markdown_rendition;
 mod menu;
 #[cfg(target_os = "macos")]
 mod pdf_print;
