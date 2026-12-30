@@ -1084,7 +1084,90 @@ pub async fn markdown_rendition(
     .map_err(|e| crate::markdown_rendition::ConvertError::Unavailable(e.to_string()))?
 }
 
-/// Converts the saved Document and writes the `.md` file the destination token names.
+/// Exports that are running, so the reader (or quitting) can stop them by id.
+#[derive(Default)]
+pub struct MarkdownExports {
+    running:
+        std::sync::Mutex<std::collections::HashMap<String, crate::markdown_rendition::CancelToken>>,
+    finished: std::sync::Condvar,
+}
+
+/// Removes the export from the registry when it ends, however it ends.
+pub struct RunningExport<'a> {
+    exports: &'a MarkdownExports,
+    id: String,
+    pub token: crate::markdown_rendition::CancelToken,
+}
+
+impl Drop for RunningExport<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.exports.running.lock() {
+            running.remove(&self.id);
+        }
+        self.exports.finished.notify_all();
+    }
+}
+
+impl MarkdownExports {
+    /// Registers an export. A cancel that arrived first is honoured: the token is already
+    /// cancelled.
+    pub fn begin(&self, id: &str) -> RunningExport<'_> {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let token = running.entry(id.to_string()).or_default().clone();
+        RunningExport {
+            exports: self,
+            id: id.to_string(),
+            token,
+        }
+    }
+
+    /// True when the export will stop, false when it had already published its file.
+    pub fn cancel(&self, id: &str) -> bool {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.entry(id.to_string()).or_default().cancel()
+    }
+
+    /// Stops every export and waits (briefly) for them to clean up, so quitting leaves no
+    /// helper and no partial file behind.
+    pub fn cancel_all_and_wait(&self, timeout: std::time::Duration) {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        for token in running.values() {
+            token.cancel();
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        while !running.is_empty() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            running = match self.finished.wait_timeout(running, left) {
+                Ok((guard, _)) => guard,
+                Err(e) => e.into_inner().0,
+            };
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownExportProgress {
+    pub done: u32,
+}
+
+/// Stops a running export. Resolves true when it will write nothing, false when the file
+/// had already been published.
+#[command]
+pub fn cancel_markdown_export(
+    window: tauri::WebviewWindow,
+    exports: State<'_, MarkdownExports>,
+    export_id: String,
+) -> Result<bool, String> {
+    require_main_reader(&window)?;
+    Ok(exports.cancel(&export_id))
+}
+
+/// Converts the saved Document and writes the `.md` file the destination token names,
+/// reporting each converted page on `on_progress`.
 #[command]
 pub async fn export_markdown(
     window: tauri::WebviewWindow,
@@ -1093,8 +1176,10 @@ pub async fn export_markdown(
     source_token: String,
     destination_token: String,
     pages: Option<Vec<u32>>,
+    export_id: String,
+    on_progress: tauri::ipc::Channel<MarkdownExportProgress>,
 ) -> Result<crate::markdown_rendition::ExportOutcome, crate::markdown_rendition::ConvertError> {
-    use crate::markdown_rendition::ConvertError;
+    use crate::markdown_rendition::{Control, ConvertError};
     require_main_reader(&window).map_err(ConvertError::Unavailable)?;
     let source = writer
         .source(&source_token)
@@ -1102,12 +1187,19 @@ pub async fn export_markdown(
     let destination = destinations
         .take(&destination_token)
         .map_err(ConvertError::Unavailable)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::markdown_rendition::Converter::beside_executable()?.export(
+        let exports = app.state::<MarkdownExports>();
+        let running = exports.begin(&export_id);
+        let control = Control::new(running.token.clone()).on_progress(|done| {
+            let _ = on_progress.send(MarkdownExportProgress { done });
+        });
+        crate::markdown_rendition::Converter::beside_executable()?.export_controlled(
             &source.bytes,
             pages.as_deref(),
             crate::markdown_protocol::Limits::TEXT_LAYER,
             &destination,
+            &control,
         )
     })
     .await
