@@ -5,14 +5,16 @@
  */
 
 /**
- * The rules automatic conversion runs under. #214's (waiting on battery, low priority) belong
- * here and in `pump` and `request` below, which decide whether and how a run is made.
+ * The rules automatic conversion runs under. Two more are native's, which sees each page: a
+ * run has low priority, and on battery only Text Layer pages are converted.
  */
 export const AUTOMATIC_RULES = {
   /** How long a Document must have been the active one. */
   settleMs: 5000,
   /** The pages converted unasked; the rest wait for the reader. */
   firstPages: 50,
+  /** How often to ask whether power is back, and only while OCR is waiting for it. */
+  powerCheckMs: 30_000,
 } as const;
 
 export interface AutomaticRequest {
@@ -23,12 +25,18 @@ export interface AutomaticRequest {
   readonly pause: AbortSignal;
 }
 
+export interface AutomaticOutcome {
+  /** Pages that need OCR were left because the computer is on battery. */
+  readonly waitingForPower: boolean;
+}
+
 export interface AutomaticDocument {
   readonly documentPath: string;
   /** Changes whenever the saved file does. */
   readonly version: string;
   /** Converts and stores what is missing; rejects when it cannot or was stopped. */
-  convert(request: AutomaticRequest): Promise<void>;
+  convert(request: AutomaticRequest): Promise<AutomaticOutcome>;
+  onBattery(): Promise<boolean>;
 }
 
 export interface AutomaticConversion {
@@ -72,11 +80,47 @@ export function createAutomaticConversion(): AutomaticLane {
   /** The version of each Document that needs nothing more: converted, or failed. */
   const done = new Map<string, string>();
   const listeners = new Set<(documentPath: string) => void>();
+  /** The active Document's version whose OCR waits for power, while the power is watched. */
+  let waiting: {
+    documentPath: string;
+    version: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  const stopWaiting = (): void => {
+    if (waiting) clearTimeout(waiting.timer);
+    waiting = null;
+  };
+  /** Asks about the power after a while, again and again until it is back. */
+  const waitForPower = (documentPath: string, version: string): void => {
+    stopWaiting();
+    const current = {
+      documentPath,
+      version,
+      timer: setTimeout(() => {
+        void active
+          ?.onBattery()
+          // An answer that can't be had counts as plugged in.
+          .catch(() => false)
+          .then((onBattery) => {
+            if (waiting !== current) return;
+            if (onBattery) {
+              waitForPower(documentPath, version);
+              return;
+            }
+            waiting = null;
+            pump();
+          });
+      }, AUTOMATIC_RULES.powerCheckMs),
+    };
+    waiting = current;
+  };
 
   const disarm = (): void => {
     if (timer) clearTimeout(timer);
     timer = null;
     settled = false;
+    stopWaiting();
   };
   /** Waits for the reader to stay on the active Document. */
   const arm = (): void => {
@@ -100,6 +144,11 @@ export function createAutomaticConversion(): AutomaticLane {
     const document = active;
     if (held === document.documentPath) return;
     if (done.get(document.documentPath) === document.version) return;
+    if (waiting?.documentPath === document.documentPath) {
+      if (waiting.version === document.version) return;
+      // A newly saved file may have Text Layer pages to convert, battery or not.
+      stopWaiting();
+    }
     const current: Run = {
       documentPath: document.documentPath,
       stop: new AbortController(),
@@ -107,16 +156,18 @@ export function createAutomaticConversion(): AutomaticLane {
       ended: Promise.resolve(),
     };
     run = current;
-    const finished = (): void => {
-      // A failure is silent and final for this version; a stopped run is taken up again.
+    const finished = (outcome?: AutomaticOutcome): void => {
+      // A failure is silent and final for this version; a stopped run is taken up again, and
+      // so is one that left pages waiting for power.
       if (!current.stop.signal.aborted && !current.pause.signal.aborted) {
-        done.set(document.documentPath, document.version);
+        if (outcome?.waitingForPower) waitForPower(document.documentPath, document.version);
+        else done.set(document.documentPath, document.version);
       }
       run = null;
       for (const listener of [...listeners]) listener(document.documentPath);
       pump();
     };
-    current.ended = document.convert(request(current)).then(finished, finished);
+    current.ended = document.convert(request(current)).then(finished, () => finished());
   };
 
   return {
@@ -161,6 +212,7 @@ export function createAutomaticConversion(): AutomaticLane {
     },
     documentsChanged(openDocumentPaths) {
       if (run && !openDocumentPaths.includes(run.documentPath)) run.stop.abort();
+      if (waiting && !openDocumentPaths.includes(waiting.documentPath)) stopWaiting();
       for (const path of done.keys()) {
         if (!openDocumentPaths.includes(path)) done.delete(path);
       }

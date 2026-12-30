@@ -822,9 +822,9 @@ describe('application lifecycle composition', () => {
       const signals: AbortSignal[] = [];
       const convertAutomatically = vi.fn(
         (_token: string, request: { signal: AbortSignal }) =>
-          new Promise<void>((resolve) => {
+          new Promise<{ waitingForPower: boolean }>((resolve) => {
             signals.push(request.signal);
-            request.signal.addEventListener('abort', () => resolve());
+            request.signal.addEventListener('abort', () => resolve({ waitingForPower: false }));
           }),
       );
       modules.markdownConverter = {

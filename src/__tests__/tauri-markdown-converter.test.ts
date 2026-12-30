@@ -187,7 +187,7 @@ describe('Tauri Markdown converter', () => {
       if (command !== 'convert_markdown_automatically') return true as never;
       return new Promise<void>((resolve) => {
         finish = resolve;
-      }) as never;
+      }).then(() => ({ waitingForPower: true })) as never;
     });
     const stop = new AbortController();
     const pause = new AbortController();
@@ -199,12 +199,18 @@ describe('Tauri Markdown converter', () => {
     pause.abort();
     stop.abort();
     finish();
-    await running;
+    expect(await running).toEqual({ waitingForPower: true });
     const exportId = calls[0]?.[1].exportId;
     expect(calls).toEqual([
       ['convert_markdown_automatically', { sourceToken: 's', firstPages: 50, exportId }],
       ['pause_markdown_conversion', { exportId }],
       ['cancel_markdown_export', { exportId }],
     ]);
+  });
+
+  it('asks native about the power', async () => {
+    const invokeCommand = vi.fn(async () => true as never);
+    expect(await createTauriMarkdownConverter(invokeCommand).onBattery()).toBe(true);
+    expect(invokeCommand).toHaveBeenCalledWith('computer_on_battery', {});
   });
 });

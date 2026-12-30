@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { AutomaticOutcome } from '../reader/automatic-conversion';
 import {
   MarkdownConversionError,
   type MarkdownConversionErrorCode,
@@ -125,7 +126,7 @@ export function createTauriMarkdownConverter(
         // Paused before it began: native keeps that for this id.
         if (pause.aborted) stopAfterPage();
         try {
-          await call<void>('convert_markdown_automatically', {
+          return await call<AutomaticOutcome>('convert_markdown_automatically', {
             sourceToken,
             firstPages,
             exportId,
@@ -134,6 +135,7 @@ export function createTauriMarkdownConverter(
           pause.removeEventListener('abort', stopAfterPage);
         }
       }),
+    onBattery: () => call<boolean>('computer_on_battery', {}),
     convertPages: (sourceToken, options = {}) =>
       cancellable(options, (running) =>
         call<MarkdownConversionOutcome>('convert_markdown_pages', {
