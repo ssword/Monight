@@ -149,7 +149,7 @@ fn decode(path: &Path) -> Result<(DraftMetadata, Vec<u8>), String> {
     Ok((metadata, bytes))
 }
 
-fn remove_if_present(path: &Path) -> Result<(), String> {
+pub(crate) fn remove_if_present(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -157,7 +157,7 @@ fn remove_if_present(path: &Path) -> Result<(), String> {
     }
 }
 
-fn write_atomic(root: &Path, destination: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(root: &Path, destination: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {

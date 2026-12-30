@@ -127,6 +127,9 @@ pub struct Request {
     /// The PDF's password, when the reader gave one. Never anywhere but this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<Password>,
+    /// With `Mode::Inspect`: also fingerprint every page (see [`PageFingerprint`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fingerprint: bool,
     /// Present only in debug builds of the helper; release builds never read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_hook: Option<String>,
@@ -156,6 +159,27 @@ pub struct RenditionPage {
     pub markdown: String,
     pub source: Option<PageSource>,
     pub confidence: Option<f32>,
+    /// Recognized although the page's Text Layer was usable, because the reader asked for every
+    /// page to be recognized. Going back to the automatic choice converts such a page again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
+}
+
+/// What identifies one page's content, so a stored page can be matched to it later.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PageFingerprint {
+    pub page: u32,
+    /// Hex digest of the page's own content streams and every resource they use, with page
+    /// boxes, without Annotations and without rotation. `None` when the page was too large or
+    /// too tangled to digest within the helper's budget: such a page is never stored.
+    pub content: Option<String>,
+    /// The page's rotation in degrees (0, 90, 180 or 270), inherited ones included.
+    pub rotation: u16,
+    /// Digest of the form field values on the page, which a Text Layer page's Markdown holds
+    /// and a recognized page's does not. `None` when the page has no filled-in field.
+    #[serde(default)]
+    pub form: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -200,6 +224,13 @@ pub enum Event {
         encrypted: bool,
     },
     Page(RenditionPage),
+    /// Answer to an inspect request with `fingerprint` set.
+    Fingerprints {
+        /// Identifies the Document, not the file: see the helper's `page_fingerprint` module.
+        #[serde(default)]
+        document: Option<String>,
+        pages: Vec<PageFingerprint>,
+    },
     Refused {
         reason: Refusal,
         #[serde(default)]

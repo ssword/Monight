@@ -27,7 +27,8 @@ jobs:
             rust_targets: ""
             build_args: --bundles nsis,msi
           - platform: linux
-            os: ubuntu-latest
+            # Pinned like release.yml: built on a newer glibc, the converter helper would not start on 24.04.
+            os: ubuntu-24.04
             rust_targets: ""
             build_args: --bundles deb,rpm,appimage
     steps:
@@ -53,6 +54,9 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: npm run tauri build -- ${{ matrix.build_args }}
+
+      - name: Check that the packaged converter can recognize a scan
+        run: node scripts/check-packaged-converter.mjs ${{ matrix.platform }}
 
       - name: Stage bundles and write manifest
         id: metadata

@@ -20,13 +20,15 @@ describe('release-candidate packaging workflow', () => {
     expect(workflow).toContain('uses: ./.github/actions/setup-rust');
     expect(workflow).toContain('macos-15');
     expect(workflow).toContain('windows-latest');
-    expect(workflow).toContain('ubuntu-latest');
+    expect(workflow).toContain('os: ubuntu-24.04');
+    expect(workflow).not.toContain('ubuntu-latest');
     expect(workflow).toContain('--bundles app,dmg --target aarch64-apple-darwin');
     expect(workflow).not.toMatch(/universal-apple-darwin|x86_64-apple-darwin/);
     expect(workflow).toContain('--bundles nsis,msi');
     expect(workflow).toContain('--bundles deb,rpm,appimage');
     expect(workflow).toContain('APPLE_SIGNING_IDENTITY: "-"');
     expect(workflow).toContain('node scripts/prepare-release-candidate.mjs');
+    expect(workflow).toContain('node scripts/check-packaged-converter.mjs');
     expect(workflow).toContain(
       ['name: $', '{{ matrix.platform }}-$', '{{ steps.metadata.outputs.short_sha }}'].join(''),
     );
