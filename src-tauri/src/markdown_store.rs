@@ -74,6 +74,9 @@ struct Record {
     /// The reader asked for every page to be recognized with OCR, until they say otherwise.
     #[serde(default)]
     recognize_all: bool,
+    /// The reader turned that off again. Neither set: they never chose.
+    #[serde(default)]
+    declined: bool,
     #[serde(default)]
     page_count: u32,
     /// The content digests of the Document's pages, so Settings can tell which stored pages
@@ -84,6 +87,16 @@ struct Record {
     #[serde(default)]
     automatic: Option<Automatic>,
 }
+
+impl Record {
+    fn choice(&self) -> Option<bool> {
+        (self.recognize_all || self.declined).then_some(self.recognize_all)
+    }
+}
+
+/// Pages a Document must share with another for that one's choice to apply to it: fewer could
+/// be a blank or letterhead page that unrelated Documents have in common.
+const SHARED_PAGES: usize = 2;
 
 /// Work that failed, so that it is not repeated unasked. It holds only digests.
 #[derive(Serialize, Deserialize, Default)]
@@ -272,17 +285,15 @@ impl Store {
                 touch(&path)
             }
             other => {
-                let (recognize_all, automatic) =
-                    other.map_or((false, None), |r| (r.recognize_all, r.automatic));
+                let record = other.unwrap_or_default();
                 let record = Record {
-                    recognize_all,
-                    automatic,
                     page_count,
                     pages: pages
                         .iter()
                         .filter(|p| is_digest(p))
                         .map(|p| (*p).to_owned())
                         .collect(),
+                    ..record
                 };
                 if let Ok(bytes) = encode(&record) {
                     let _ = crate::recovery_drafts::write_atomic(&self.root, &path, &bytes);
@@ -299,6 +310,46 @@ impl Store {
                 .is_some_and(|record| record.recognize_all)
     }
 
+    /// The choice that applies to a Document with these page content digests: its own, else
+    /// the one of the version of it that shares the most pages (at least half of this one's,
+    /// and at least [`SHARED_PAGES`]), the newest of those that share as many. `None` when
+    /// the reader never chose.
+    pub fn choice(&self, document: &str, pages: &[&str]) -> Option<bool> {
+        if !is_digest(document) {
+            return None;
+        }
+        let own = self.read_record(&self.document_path(document));
+        if let Some(choice) = own.and_then(|record| record.choice()) {
+            return Some(choice);
+        }
+        let pages: std::collections::HashSet<&str> = pages.iter().copied().collect();
+        std::fs::read_dir(&self.root)
+            .ok()?
+            .flatten()
+            .filter(|entry| {
+                matches!(
+                    owned_name(&entry.file_name().to_string_lossy()),
+                    Some(Owned::Record)
+                )
+            })
+            .filter_map(|entry| {
+                let record = self.read_record_quietly(&entry.path())?;
+                let choice = record.choice()?;
+                let shared = record
+                    .pages
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<std::collections::HashSet<_>>()
+                    .intersection(&pages)
+                    .count();
+                let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
+                (shared >= SHARED_PAGES && shared * 2 >= pages.len())
+                    .then_some(((shared, modified), choice))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, choice)| choice)
+    }
+
     /// Remembers the reader's choice for the Document until they change it.
     pub fn set_recognize_all(&self, document: &str, recognize_all: bool) -> Result<(), String> {
         if !is_digest(document) {
@@ -308,6 +359,7 @@ impl Store {
         let known = self.read_record(&path);
         let mut record = known.unwrap_or_default();
         record.recognize_all = recognize_all;
+        record.declined = !recognize_all;
         crate::recovery_drafts::write_atomic(&self.root, &path, &encode(&record)?)
     }
 

@@ -337,6 +337,16 @@ fn digest(parts: &[&[u8]]) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The content digests of the pages that have one, in page order.
+fn contents_of(prints: &HashMap<u32, PageFingerprint>) -> Vec<&str> {
+    let mut contents: Vec<(u32, &str)> = prints
+        .values()
+        .filter_map(|p| Some((p.page, p.content.as_deref()?)))
+        .collect();
+    contents.sort_unstable();
+    contents.into_iter().map(|(_, c)| c).collect()
+}
+
 /// What a failure was found with, as one name: the converter, the recognition, and whether
 /// every page was to be recognized. A change to any of them is worth another try.
 fn identity(converter: &str, ocr: Option<&OcrIdentity>, recognize_all: bool) -> String {
@@ -516,10 +526,7 @@ impl Converter {
             return Ok(false);
         };
         match self.plan(store, pdf, Some(&[]), control) {
-            Ok(plan) => Ok(plan
-                .found
-                .document
-                .is_some_and(|document| store.recognize_all(&document))),
+            Ok(plan) => Ok(plan.choice == Some(true)),
             Err(ConvertError::PasswordRequired) => Ok(false),
             Err(error) => Err(error),
         }
@@ -584,16 +591,11 @@ impl Converter {
         let found = &plan.found;
         if let Some(document) = &found.document {
             // Kept before the work, so that cancelling it keeps what the reader confirmed.
-            if let Some(choice) = self.choice {
+            // One carried over from an earlier version becomes this Document's own.
+            if let Some(choice) = plan.choice {
                 let _ = store.set_recognize_all(document, choice);
             }
-            let mut contents: Vec<(u32, &str)> = prints
-                .values()
-                .filter_map(|p| Some((p.page, p.content.as_deref()?)))
-                .collect();
-            contents.sort_unstable();
-            let contents: Vec<&str> = contents.into_iter().map(|(_, c)| c).collect();
-            store.remember_document(document, found.page_count, &contents);
+            store.remember_document(document, found.page_count, &contents_of(prints));
         }
         let stored_pages = plan.have.len() as u32;
         if stored_pages > 0 {
@@ -906,13 +908,11 @@ impl Converter {
         let mut missing = Vec::new();
         // The one place the Document's remembered choice is applied: everything that reads or
         // fills its rendition plans here first.
-        let recognize_all = self.mode == Mode::RecognizeAll
-            || self.choice.unwrap_or_else(|| {
-                found
-                    .document
-                    .as_deref()
-                    .is_some_and(|document| store.recognize_all(document))
-            });
+        let choice = self.choice.or_else(|| {
+            let document = found.document.as_deref()?;
+            store.choice(document, &contents_of(prints.as_ref()?))
+        });
+        let recognize_all = self.mode == Mode::RecognizeAll || choice == Some(true);
         let fresh = Fresh {
             converter: &found.converter,
             ocr: found.ocr.as_ref(),
@@ -941,6 +941,7 @@ impl Converter {
             prints,
             have,
             missing,
+            choice,
             recognize_all,
         })
     }
@@ -1404,6 +1405,8 @@ struct Plan {
     /// Stored pages that can be used as they are, by page number.
     have: HashMap<u32, RenditionPage>,
     missing: Vec<u32>,
+    /// What the reader chose about recognizing every page, now or before.
+    choice: Option<bool>,
     /// Every page of the Document is to be recognized.
     recognize_all: bool,
 }
