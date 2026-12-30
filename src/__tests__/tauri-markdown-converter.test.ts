@@ -34,6 +34,36 @@ describe('Tauri Markdown converter', () => {
     });
   });
 
+  it('converts pages with progress, and cancels by the same id', async () => {
+    const calls: [string, Record<string, unknown>][] = [];
+    const channel = { onmessage: (_message: { done: number }) => undefined };
+    let finish: () => void = () => undefined;
+    const converter = createTauriMarkdownConverter(
+      async (command, args) => {
+        calls.push([command, args ?? {}]);
+        if (command !== 'convert_markdown_pages') return true as never;
+        channel.onmessage({ done: 1 });
+        return new Promise((resolve) => {
+          finish = () => resolve({ pageCount: 1 } as never);
+        }) as never;
+      },
+      () => channel,
+    );
+    const seen: number[] = [];
+    const controller = new AbortController();
+    const pending = converter.convertPages('s', {
+      pages: [1],
+      signal: controller.signal,
+      onProgress: (done) => seen.push(done),
+    });
+    controller.abort();
+    finish();
+    await pending;
+    expect(seen).toEqual([1]);
+    expect(calls[0]?.[1]).toMatchObject({ sourceToken: 's', pages: [1] });
+    expect(calls[1]).toEqual(['cancel_markdown_export', { exportId: calls[0]?.[1].exportId }]);
+  });
+
   describe('exporting with progress and cancel', () => {
     const channelFactory = () => {
       const channels: { onmessage: (message: { done: number }) => void }[] = [];

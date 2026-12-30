@@ -89,9 +89,41 @@ export class MarkdownConversionError extends Error {
   }
 }
 
+/** The pages of a Document that are not stored yet, found without converting any. */
+export interface MarkdownMissingPages {
+  readonly pageCount: number;
+  readonly missingPages: readonly number[];
+}
+
+export interface MarkdownConversionOptions extends MarkdownRenditionOptions {
+  /** Aborting stops the conversion; finished pages stay stored. Rejects with 'cancelled'. */
+  readonly signal?: AbortSignal;
+  /** Pages done so far, stored ones included. */
+  readonly onProgress?: (pagesDone: number) => void;
+}
+
+/** What converting into the store did: counts and page numbers, never text. */
+export interface MarkdownConversionOutcome {
+  readonly pageCount: number;
+  /** Pages converted by this request; the rest of those asked for were stored already. */
+  readonly convertedPages: number;
+  readonly notConverted: readonly number[];
+  readonly lowConfidence: readonly number[];
+}
+
 /** The native converter, as the reader sees it. Every call names the saved file by its source token. */
 export interface MarkdownConverter {
   rendition(sourceToken: string, options?: MarkdownRenditionOptions): Promise<MarkdownRendition>;
+  /**
+   * Rejects with 'copyProhibited', or 'passwordRequired' for a Document whose text is never
+   * stored.
+   */
+  missingPages(sourceToken: string): Promise<MarkdownMissingPages>;
+  /** Converts and stores the pages not stored yet, among `pages` or all of them. */
+  convertPages(
+    sourceToken: string,
+    options?: MarkdownConversionOptions,
+  ): Promise<MarkdownConversionOutcome>;
   /**
    * Opens the saved file just far enough to say whether it can be exported. Rejects with
    * 'passwordRequired' or 'incorrectPassword' when a password is needed, or 'copyProhibited'

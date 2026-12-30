@@ -2,9 +2,11 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import {
   MarkdownConversionError,
   type MarkdownConversionErrorCode,
+  type MarkdownConversionOutcome,
   type MarkdownConverter,
   type MarkdownExportDestination,
   type MarkdownExportOutcome,
+  type MarkdownMissingPages,
   type MarkdownRendition,
   type MarkdownSourceCheck,
 } from '../reader/markdown-rendition';
@@ -27,7 +29,7 @@ const CODES: readonly MarkdownConversionErrorCode[] = [
   'cancelled',
 ];
 
-const CANCELLED = 'The export was cancelled.';
+const CANCELLED = 'The conversion was cancelled.';
 
 /** The native commands answer a failure with `{ code, message }`; anything else is unavailable. */
 function conversionError(error: unknown): MarkdownConversionError {
@@ -48,12 +50,37 @@ export function createTauriMarkdownConverter(
   invokeCommand: InvokeCommand = invoke,
   createChannel: () => ProgressChannel = () => new Channel<{ done: number }>(),
 ): MarkdownConverter {
-  let exports = 0;
+  let started = 0;
   const call = async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
     try {
       return await invokeCommand<T>(command, args);
     } catch (error) {
       throw conversionError(error);
+    }
+  };
+  /** Runs a native conversion that reports progress and can be cancelled by id. */
+  const cancellable = async <T>(
+    {
+      signal,
+      onProgress,
+    }: { readonly signal?: AbortSignal; readonly onProgress?: (done: number) => void },
+    run: (running: { exportId: string; onProgress: ProgressChannel }) => Promise<T>,
+  ): Promise<T> => {
+    if (signal?.aborted) throw new MarkdownConversionError('cancelled', CANCELLED);
+    // The id lets a cancel reach this conversion, and nothing else, even if it arrives first.
+    started += 1;
+    const exportId = `export-${started}`;
+    const channel = createChannel();
+    channel.onmessage = (message) => onProgress?.(message.done);
+    const cancel = () => {
+      void invokeCommand('cancel_markdown_export', { exportId }).catch(() => undefined);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      return await run({ exportId, onProgress: channel });
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      channel.onmessage = () => undefined;
     }
   };
   return {
@@ -75,32 +102,26 @@ export function createTauriMarkdownConverter(
     chooseDestination: (fileName) =>
       call<MarkdownExportDestination | null>('choose_markdown_destination', { fileName }),
     releaseDestination: (token) => call<void>('release_markdown_destination', { token }),
-    exportMarkdown: async (sourceToken, destinationToken, options = {}) => {
-      const { signal, onProgress } = options;
-      if (signal?.aborted) throw new MarkdownConversionError('cancelled', CANCELLED);
-      // The id lets a cancel reach this export, and nothing else, even if it arrives first.
-      exports += 1;
-      const exportId = `export-${exports}`;
-      const channel = createChannel();
-      channel.onmessage = (message) => onProgress?.(message.done);
-      const cancel = () => {
-        void invokeCommand('cancel_markdown_export', { exportId }).catch(() => undefined);
-      };
-      signal?.addEventListener('abort', cancel, { once: true });
-      try {
-        return await call<MarkdownExportOutcome>('export_markdown', {
+    missingPages: (sourceToken) =>
+      call<MarkdownMissingPages>('markdown_missing_pages', { sourceToken }),
+    convertPages: (sourceToken, options = {}) =>
+      cancellable(options, (running) =>
+        call<MarkdownConversionOutcome>('convert_markdown_pages', {
+          sourceToken,
+          pages: options.pages ?? null,
+          ...running,
+        }),
+      ),
+    exportMarkdown: (sourceToken, destinationToken, options = {}) =>
+      cancellable(options, (running) =>
+        call<MarkdownExportOutcome>('export_markdown', {
           sourceToken,
           destinationToken,
           pages: options.pages ?? null,
-          exportId,
           password: options.password ?? null,
-          onProgress: channel,
-        });
-      } finally {
-        signal?.removeEventListener('abort', cancel);
-        channel.onmessage = () => undefined;
-      }
-    },
+          ...running,
+        }),
+      ),
   };
 }
 

@@ -1390,9 +1390,11 @@ export function createReaderActions({
         let reopened: Uint8Array;
         if (saveAs && destination)
           reopened = await pdfSaveAdapter.writeDestination(destination, bytes, sourceToken);
-        else if (pdfSaveAdapter.writeOriginal)
+        else if (pdfSaveAdapter.writeOriginal) {
           reopened = await pdfSaveAdapter.writeOriginal(sourceToken, bytes);
-        else throw new Error('Original PDF saving is unavailable');
+          // Same token, new file: what was learned about the old one no longer holds.
+          registered.runtime.savedRevision = (registered.runtime.savedRevision ?? 0) + 1;
+        } else throw new Error('Original PDF saving is unavailable');
         if (!saveAs) {
           try {
             if (isCancelled()) throw new Error('Save was superseded after writing the PDF');
