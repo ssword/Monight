@@ -211,9 +211,6 @@ pub struct Rendition {
     /// renamed or annotated. `None` without a store, for a password-protected Document, or
     /// when its first page could not be fingerprinted.
     pub document: Option<String>,
-    /// The converter stopped so often that pages were failed without being tried.
-    #[serde(skip)]
-    pub gave_up: bool,
     /// Only a fingerprint request carries these.
     #[serde(skip)]
     pub fingerprints: Option<Vec<PageFingerprint>>,
@@ -634,6 +631,12 @@ impl Converter {
                     }
                 }
             };
+            // Noted as soon as it happens, so that it is kept however the run then ends.
+            let mut give_up = || {
+                if let Some(document) = &found.document {
+                    store.note_gave_up(document, &converter, &content_of(prints));
+                }
+            };
             let run = self.run_with(
                 pdf,
                 self.mode_for(plan.recognize_all),
@@ -645,17 +648,12 @@ impl Converter {
                     fingerprint: false,
                     base: stored_pages,
                     on_page: &mut keep,
+                    on_stop: &mut give_up,
                     interrupt,
                 },
             );
-            if let Some(document) = &found.document {
-                let failed = match &run {
-                    Ok(run) => run.gave_up,
-                    Err(error) => gives_up(error),
-                };
-                if failed {
-                    store.note_gave_up(document, &converter, &content_of(prints));
-                }
+            if run.as_ref().is_err_and(gives_up) {
+                give_up();
             }
             let run = run?;
             ocr = run.ocr.clone();
@@ -686,7 +684,6 @@ impl Converter {
             stored_pages,
             converted_pages,
             document: found.document.clone(),
-            gave_up: false,
             fingerprints: None,
         })
     }
@@ -960,6 +957,7 @@ impl Converter {
                     fingerprint: true,
                     base: 0,
                     on_page: &mut |_| {},
+                    on_stop: &mut || {},
                     interrupt: &|| false,
                 },
             )
@@ -1059,6 +1057,7 @@ impl Converter {
                 fingerprint: false,
                 base: 0,
                 on_page: &mut |_| {},
+                on_stop: &mut || {},
                 interrupt: &|| false,
             },
         )
@@ -1080,6 +1079,7 @@ impl Converter {
             fingerprint,
             base,
             on_page,
+            on_stop,
             interrupt,
         } = run;
         // The limits `run_once` will use: a converter that recognizes pages has its own profile.
@@ -1103,6 +1103,7 @@ impl Converter {
                     fingerprint,
                     base: base + earlier.len() as u32,
                     on_page: &mut *on_page,
+                    on_stop: &mut *on_stop,
                     interrupt,
                 },
             )?;
@@ -1125,6 +1126,7 @@ impl Converter {
                 earlier.append(&mut collected.pages);
                 return Ok(collected.into_rendition(earlier));
             }
+            on_stop();
             let failure = verdict.unwrap_or(ConvertError::Crashed);
             let (Some(page_count), Some(culprit), mut collected) =
                 (collected.page_count, collected.current, collected)
@@ -1155,10 +1157,7 @@ impl Converter {
                     rest.iter()
                         .map(|&page| unconverted(page, PageStatus::Failed)),
                 );
-                // The pages left were not tried, so this counts as the run having crashed.
-                let mut rendition = collected.into_rendition(earlier);
-                rendition.gave_up = true;
-                return Ok(rendition);
+                return Ok(collected.into_rendition(earlier));
             }
             if rest.is_empty() {
                 return Ok(collected.into_rendition(earlier));
@@ -1392,6 +1391,8 @@ struct Run<'a> {
     base: u32,
     /// Called with each page as it arrives, before anything else is done with it.
     on_page: &'a mut dyn FnMut(&RenditionPage),
+    /// Called each time the helper crashes or exceeds a limit on a page, the moment it does.
+    on_stop: &'a mut dyn FnMut(),
     /// Asked as a page is about to be recognized; true stops the helper before it.
     interrupt: &'a dyn Fn() -> bool,
 }
@@ -1523,7 +1524,6 @@ impl Collected {
                 .count() as u32,
             pages,
             document: self.fingerprints.as_ref().and_then(|(d, _)| d.clone()),
-            gave_up: false,
             fingerprints: self.fingerprints.map(|(_, pages)| pages),
         }
     }
