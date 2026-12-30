@@ -16,6 +16,7 @@
 use crate::markdown_protocol::{OcrIdentity, PageSource, PageStatus, RenditionPage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -24,6 +25,13 @@ const MAGIC: &[u8; 8] = b"MONPAGE1";
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Using a page again moves its last-used date forward only when it is this old.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Stored text unused for this long is deleted.
+pub const EXPIRES_AFTER: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+/// A launch this long after the last check might be a long absence or a clock that leapt
+/// ahead, and cannot be told apart. Expiry then waits for a later launch to see the same.
+const SUSPICIOUS_GAP: Duration = EXPIRES_AFTER;
+const GAP_CONFIRMED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A store of converted pages in one directory. Opening it creates nothing.
 #[derive(Clone, Debug)]
@@ -382,6 +390,110 @@ impl Store {
         failed.map_or(Ok(()), Err)
     }
 
+    /// Deletes what has not been used for 90 days. Meant to run once after launch, off the main
+    /// thread. Only real use moves a last-used date: reading a page, converting, or asking
+    /// about a Document that is open. Reading usage in Settings does not.
+    pub fn expire(&self) {
+        self.expire_at(SystemTime::now());
+    }
+
+    /// `expire` as of `now`. Safe beside another process doing the same or converting: a file
+    /// is only ever deleted whole, and one that disappears is converted again when wanted.
+    ///
+    /// A wrong clock must not wipe recent text. A file that looks newer than now is never
+    /// old. When the clock reads before the last check, nothing is deleted. When it reads
+    /// more than 90 days after the last check, which a long absence and a clock that leapt
+    /// ahead both look like, nothing is deleted until a launch at least a day later still
+    /// sees the same.
+    pub fn expire_at(&self, now: SystemTime) {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        let Ok(since_epoch) = now.duration_since(SystemTime::UNIX_EPOCH) else {
+            return;
+        };
+        let marker = self.root.join(EXPIRY_MARKER);
+        let (checked, gap_seen) = read_marker(&marker);
+        let mut delete = true;
+        let mut gap = None;
+        if let Some(checked) = checked {
+            if since_epoch < checked {
+                return;
+            }
+            if since_epoch - checked > SUSPICIOUS_GAP {
+                match gap_seen {
+                    Some(seen)
+                        if since_epoch >= seen && since_epoch - seen >= GAP_CONFIRMED_AFTER => {}
+                    Some(seen) if since_epoch >= seen => {
+                        delete = false;
+                        gap = Some(seen);
+                    }
+                    _ => {
+                        delete = false;
+                        gap = Some(since_epoch);
+                    }
+                }
+            }
+        }
+        if !delete {
+            write_marker(&self.root, &marker, checked.unwrap_or_default(), gap);
+            return;
+        }
+        let mut pages: HashMap<String, SystemTime> = HashMap::new();
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = path.symlink_metadata() else {
+                continue;
+            };
+            let Some(used) = metadata
+                .is_file()
+                .then(|| metadata.modified().ok())
+                .flatten()
+            else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match owned_name(&name) {
+                Some(Owned::Page(content)) => {
+                    let newest = pages.entry(content).or_insert(used);
+                    *newest = (*newest).max(used);
+                    files.push((path, used, None));
+                }
+                Some(Owned::Record) => files.push((path, used, Some(()))),
+                None => {}
+            }
+        }
+        for (path, used, record) in files {
+            let mut used = used;
+            if record.is_some() {
+                // A Document is in use while any of its pages is.
+                if let Some(record) = self.read_record_quietly(&path) {
+                    for page in &record.pages {
+                        if let Some(&when) = pages.get(page) {
+                            used = used.max(when);
+                        }
+                    }
+                }
+            }
+            let expired = now
+                .duration_since(used)
+                .is_ok_and(|age| age > EXPIRES_AFTER);
+            if expired {
+                // Used again by another process since looking? Then it is not old.
+                let still_old = path
+                    .symlink_metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .is_some_and(|m| now.duration_since(m).is_ok_and(|age| age > EXPIRES_AFTER));
+                if still_old {
+                    let _ = crate::recovery_drafts::remove_if_present(&path);
+                }
+            }
+        }
+        write_marker(&self.root, &marker, since_epoch, None);
+    }
+
     /// Like `read_record`, and never deletes anything.
     fn read_record_quietly(&self, path: &Path) -> Option<Record> {
         let metadata = std::fs::metadata(path).ok()?;
@@ -411,6 +523,26 @@ fn is_digest(text: &str) -> bool {
 
 /// Remembers when the store last checked for expired text. See `expire`.
 const EXPIRY_MARKER: &str = "expiry";
+
+/// When the last check was and, if a launch has since seen a suspicious gap, when.
+fn read_marker(path: &Path) -> (Option<Duration>, Option<Duration>) {
+    let text = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file() && m.len() < 256)
+        .and_then(|_| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let mut parts = text.split_whitespace().map(|p| p.parse::<u64>().ok());
+    let seconds = |part: Option<Option<u64>>| part.flatten().map(Duration::from_secs);
+    (seconds(parts.next()), seconds(parts.next()))
+}
+
+fn write_marker(root: &Path, path: &Path, checked: Duration, gap: Option<Duration>) {
+    let text = match gap {
+        Some(gap) => format!("{} {}", checked.as_secs(), gap.as_secs()),
+        None => checked.as_secs().to_string(),
+    };
+    let _ = crate::recovery_drafts::write_atomic(root, path, text.as_bytes());
+}
 
 /// The name a staged file has until it is moved into place.
 fn is_staged_name(name: &str) -> bool {

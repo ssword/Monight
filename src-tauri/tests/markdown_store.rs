@@ -1581,8 +1581,16 @@ fn clearing_never_follows_a_link_out_of_the_store() {
     let root = home.path().join("store");
     std::fs::create_dir(&root).unwrap();
     // A link named like a stored page, one named like a record, and one to a folder.
-    symlink(outside.path().join("keep"), root.join(format!("p-{digest}-text"))).unwrap();
-    symlink(outside.path().join("keep"), root.join(format!("d-{digest}"))).unwrap();
+    symlink(
+        outside.path().join("keep"),
+        root.join(format!("p-{digest}-text")),
+    )
+    .unwrap();
+    symlink(
+        outside.path().join("keep"),
+        root.join(format!("d-{digest}")),
+    )
+    .unwrap();
     symlink(outside.path(), root.join(".tmplinked")).unwrap();
     store_of(home.path()).clear().unwrap();
     assert_eq!(std::fs::read(outside.path().join("keep")).unwrap(), b"keep");
@@ -1619,4 +1627,148 @@ fn clearing_during_a_conversion_neither_fails_it_nor_hurts_the_pages_it_returns(
     let next = convert(&converter, &report(), None);
     assert_eq!(next.pages, rendition.pages);
     assert_eq!(store.usage().bytes, size_of_files(home.path()));
+}
+
+fn days(n: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(n * 86_400)
+}
+
+/// Makes every file in the store look last used `ago` before `now`.
+fn used_at(home: &std::path::Path, now: std::time::SystemTime, ago: std::time::Duration) {
+    for (path, _) in store_files(home) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(now - ago)
+            .unwrap();
+    }
+}
+
+#[test]
+fn text_unused_for_ninety_days_is_deleted_and_recent_text_is_not() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let now = std::time::SystemTime::now();
+    convert(&converter, &report(), None);
+    used_at(home.path(), now, days(89));
+    store_of(home.path()).expire_at(now);
+    assert!(!store_files(home.path()).is_empty());
+    assert_eq!(store_of(home.path()).usage().documents, 1);
+
+    used_at(home.path(), now, days(91));
+    store_of(home.path()).expire_at(now);
+    assert!(store_files(home.path()).iter().all(|(p, _)| !p
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with(['p', 'd'])));
+    assert_eq!(store_of(home.path()).usage(), Default::default());
+    // Nothing was lost that matters: the next request converts again.
+    assert_eq!(counts(&convert(&converter, &report(), None)), (0, 3));
+}
+
+#[test]
+fn a_document_in_use_keeps_its_record_while_any_of_its_pages_is_recent() {
+    let home = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now();
+    convert(&storing(home.path()), &report(), None);
+    used_at(home.path(), now, days(120));
+    let files = store_files(home.path());
+    let page = files
+        .iter()
+        .find(|(p, _)| p.file_name().unwrap().to_string_lossy().starts_with("p-"))
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&page.0)
+        .unwrap()
+        .set_modified(now - days(2))
+        .unwrap();
+    store_of(home.path()).expire_at(now);
+    assert_eq!(store_of(home.path()).usage().documents, 1);
+}
+
+#[test]
+fn asking_what_is_missing_for_a_document_being_read_counts_as_use_but_reading_usage_does_not() {
+    use monight_lib::markdown_rendition::{CancelToken, Control};
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let now = std::time::SystemTime::now();
+    convert(&converter, &report(), None);
+    used_at(home.path(), now - days(100), days(0));
+
+    // Settings looking at the totals leaves everything as old as it was.
+    store_of(home.path()).usage();
+    store_of(home.path()).expire_at(now);
+    assert_eq!(store_of(home.path()).usage(), Default::default());
+
+    // The Document is open again: its stored pages are found and are in use.
+    convert(&converter, &report(), None);
+    used_at(home.path(), now - days(100), days(0));
+    let missing = converter
+        .missing_pages(&report(), None, &Control::new(CancelToken::default()))
+        .unwrap();
+    // The fourth page needs OCR, which this converter cannot do.
+    assert!(missing.pages.iter().all(|p| *p > 3), "{:?}", missing.pages);
+    store_of(home.path()).expire_at(now);
+    assert_eq!(store_of(home.path()).usage().documents, 1);
+}
+
+#[test]
+fn a_clock_that_jumps_does_not_wipe_recent_text() {
+    let home = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now();
+    convert(&storing(home.path()), &report(), None);
+    let store = store_of(home.path());
+    store.expire_at(now);
+
+    // The clock was set back: files look newer than now, and are not old.
+    store.expire_at(now - days(400));
+    assert_eq!(store.usage().documents, 1);
+
+    // The clock leaps years ahead at one launch and is corrected before the next.
+    store.expire_at(now + days(2000));
+    assert_eq!(store.usage().documents, 1);
+    store.expire_at(now + days(3));
+    store.expire_at(now + days(5));
+    assert_eq!(store.usage().documents, 1);
+
+    // A launch after a real long absence deletes what is old, one launch later.
+    store.expire_at(now + days(200));
+    assert_eq!(store.usage().documents, 1);
+    store.expire_at(now + days(202));
+    assert_eq!(store.usage(), Default::default());
+}
+
+#[test]
+fn two_processes_expiring_and_converting_at_once_leave_a_usable_store() {
+    let home = tempfile::tempdir().unwrap();
+    let converter = storing(home.path());
+    let now = std::time::SystemTime::now();
+    convert(&converter, &report(), None);
+    used_at(home.path(), now, days(200));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..20 {
+                    store_of(home.path()).expire_at(now);
+                }
+            });
+        }
+        scope.spawn(|| {
+            for _ in 0..3 {
+                convert(&converter, &report(), None);
+            }
+        });
+    });
+    let after = convert(&converter, &report(), None);
+    assert_eq!(
+        after
+            .pages
+            .iter()
+            .filter(|p| p.status == PageStatus::Converted)
+            .count(),
+        3
+    );
 }
