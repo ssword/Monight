@@ -477,6 +477,37 @@ mod tests {
     use super::*;
     use crate::test_support::fixture_path;
 
+    #[test]
+    fn a_cancel_that_arrives_before_the_export_registers_still_stops_it() {
+        let exports = MarkdownExports::default();
+        assert!(exports.cancel("export-1"));
+        let running = exports.begin("export-1");
+        assert!(running.token.is_cancelled());
+    }
+
+    #[test]
+    fn a_cancel_after_the_export_published_its_file_reports_too_late() {
+        let exports = MarkdownExports::default();
+        let running = exports.begin("export-1");
+        assert!(running.token.commit());
+        assert!(!exports.cancel("export-1"));
+    }
+
+    #[test]
+    fn quitting_stops_every_export_and_waits_for_them_to_finish() {
+        let exports = MarkdownExports::default();
+        std::thread::scope(|scope| {
+            let running = exports.begin("export-1");
+            scope.spawn(move || {
+                while !running.token.is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            });
+            exports.cancel_all_and_wait(std::time::Duration::from_secs(5));
+            assert!(exports.running.lock().unwrap().is_empty());
+        });
+    }
+
     fn copied_pdf_fixture(name: &str) -> PathBuf {
         let fixture = fixture_path("sample.pdf");
         let directory =
