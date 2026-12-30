@@ -101,6 +101,8 @@ export interface ReaderCommandContext {
   readonly bookmarks: { toggleCurrentPage(): void } | null;
   /** The magnifier loupe (transient chrome state); null before the reader mounts. */
   readonly magnifier: { toggle(): void } | null;
+  /** File ▸ Export as Markdown…: asks where to save, then exports the active Document. */
+  readonly markdownExport: { start(): Promise<void> } | null;
   /**
    * Edit ▸ Find: opens the find bar, or steps through the search results
    * (wrapping around, each jump recorded in Navigation History); with no
@@ -275,6 +277,13 @@ const stepItemCommand = <Id extends 'go.previous-item' | 'go.next-item'>(
 });
 
 const staticCommands = [
+  {
+    // Allowed on every Document that opens: the saved file is converted, never edited, so
+    // signed and read-only Documents export. Copy-restricted ones explain why when run.
+    id: 'file.export-markdown',
+    run: (context) => context.markdownExport?.start(),
+    state: whenDocument,
+  },
   historyCommand('edit.undo', 'undo'),
   historyCommand('edit.redo', 'redo'),
   {

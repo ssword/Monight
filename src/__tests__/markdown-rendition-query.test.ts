@@ -128,3 +128,61 @@ describe('Document Query: Markdown Rendition', () => {
     });
   });
 });
+
+describe('Document Query: exporting the Markdown Rendition', () => {
+  const destination = { token: 'dest-1', fileName: 'report.md' };
+
+  it('writes the saved file to the chosen destination and reports the pages not converted', async () => {
+    const converter = fakeConverter({ chooseDestination: vi.fn(async () => destination) });
+    const reader = await openReader(converter, runtime('saved-file-token'));
+    const before = reader.snapshot();
+
+    const outcome = await reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' });
+
+    expect(converter.chooseDestination).toHaveBeenCalledWith('report.md');
+    expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {
+      fileName: 'report.md',
+    });
+    expect(outcome).toEqual({ pageCount: 2, notConverted: [2] });
+    expect(reader.snapshot()).toEqual(before);
+  });
+
+  it('does nothing when the reader cancels the save dialog', async () => {
+    const converter = fakeConverter();
+    const reader = await openReader(converter);
+
+    await expect(
+      reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' }),
+    ).resolves.toBeNull();
+    expect(converter.exportMarkdown).not.toHaveBeenCalled();
+  });
+
+  it('releases the destination and writes nothing when the Document closes during the dialog', async () => {
+    let choose: (value: typeof destination) => void = () => undefined;
+    const converter = fakeConverter({
+      chooseDestination: vi.fn(() => new Promise<typeof destination>((resolve) => { choose = resolve; })),
+    });
+    const reader = await openReader(converter);
+    const pending = reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' });
+    await reader.dispatch({ type: 'removeDocument', filePath: DOCUMENT.filePath });
+    choose(destination);
+
+    await expect(pending).resolves.toBeNull();
+    expect(converter.releaseDestination).toHaveBeenCalledWith('dest-1');
+    expect(converter.exportMarkdown).not.toHaveBeenCalled();
+  });
+
+  it('rejects with the converter error, such as a PDF that prohibits copying', async () => {
+    const converter = fakeConverter({
+      chooseDestination: vi.fn(async () => destination),
+      exportMarkdown: vi.fn(async () => {
+        throw new MarkdownConversionError('copyProhibited', 'This PDF prohibits copying.');
+      }),
+    });
+    const reader = await openReader(converter);
+
+    await expect(
+      reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' }),
+    ).rejects.toMatchObject({ code: 'copyProhibited', message: 'This PDF prohibits copying.' });
+  });
+});
