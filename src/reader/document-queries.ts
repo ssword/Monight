@@ -8,6 +8,7 @@ import type {
 import {
   EMPTY_MARKDOWN_RENDITION,
   type MarkdownConverter,
+  type MarkdownExportOptions,
   type MarkdownExportOutcome,
   type MarkdownRendition,
   type MarkdownRenditionOptions,
@@ -88,10 +89,12 @@ export interface DocumentQuery {
    * Document-scoped effect like printing: it never changes settled state or the PDF.
    * Null when the reader cancels the save dialog or the query is no longer current (a
    * destination chosen just before that is released); rejects with a MarkdownConversionError
-   * when conversion or the write fails.
+   * when conversion or the write fails, or with code 'cancelled' when `signal` aborts
+   * during conversion. `onProgress` is first called with 0 once conversion starts, after the
+   * save dialog.
    */
   exportMarkdown(
-    options: MarkdownRenditionOptions & DocumentQueryOptions & { readonly fileName: string },
+    options: MarkdownExportOptions & DocumentQueryOptions & { readonly fileName: string },
   ): Promise<MarkdownExportOutcome | null>;
 }
 
@@ -194,18 +197,20 @@ export function createDocumentQuery({
     },
     async exportMarkdown(options) {
       const sourceToken = runtime.saveSource;
-      if (cancelled(options) || !markdownConverter || !sourceToken) return null;
+      const stopped = () => cancelled(options) || Boolean(options.signal?.aborted);
+      if (stopped() || !markdownConverter || !sourceToken) return null;
       const destination = await markdownConverter.chooseDestination(options.fileName);
       if (!destination) return null;
-      if (cancelled(options)) {
+      if (stopped()) {
         await markdownConverter.releaseDestination(destination.token);
         return null;
       }
-      const outcome = await markdownConverter.exportMarkdown(
-        sourceToken,
-        destination.token,
-        options,
-      );
+      options.onProgress?.(0);
+      const outcome = await markdownConverter.exportMarkdown(sourceToken, destination.token, {
+        ...(options.pages ? { pages: options.pages } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      });
       return { pageCount: outcome.pageCount, notConverted: [...outcome.notConverted] };
     },
   };

@@ -13,9 +13,12 @@ describe('Tauri Markdown converter', () => {
   });
 
   it('treats an unrecognised failure as the converter being unavailable', async () => {
-    const converter = createTauriMarkdownConverter(async () => {
-      throw 'Source Document is no longer authorized';
-    });
+    const converter = createTauriMarkdownConverter(
+      async () => {
+        throw 'Source Document is no longer authorized';
+      },
+      () => ({ onmessage: () => undefined }),
+    );
     await expect(converter.exportMarkdown('token', 'dest')).rejects.toMatchObject({
       code: 'unavailable',
       message: 'Source Document is no longer authorized',
@@ -28,6 +31,83 @@ describe('Tauri Markdown converter', () => {
     expect(invokeCommand).toHaveBeenCalledWith('markdown_rendition', {
       sourceToken: 'token',
       pages: [2],
+    });
+  });
+
+  describe('exporting with progress and cancel', () => {
+    const channelFactory = () => {
+      const channels: { onmessage: (message: { done: number }) => void }[] = [];
+      return {
+        channels,
+        create: () => {
+          const channel = { onmessage: (_message: { done: number }) => undefined };
+          channels.push(channel);
+          return channel;
+        },
+      };
+    };
+
+    it('hands each page the native side reports to the caller', async () => {
+      const { channels, create } = channelFactory();
+      const seen: number[] = [];
+      const converter = createTauriMarkdownConverter(async (command, args) => {
+        if (command === 'export_markdown') {
+          const channel = (args as { onProgress: (typeof channels)[number] }).onProgress;
+          channel.onmessage({ done: 1 });
+          channel.onmessage({ done: 2 });
+        }
+        return { pageCount: 2, notConverted: [] } as never;
+      }, create);
+      await converter.exportMarkdown('s', 'd', { onProgress: (done) => seen.push(done) });
+      expect(seen).toEqual([1, 2]);
+    });
+
+    it('tells the native side to stop the export it is running when the signal aborts', async () => {
+      const { create } = channelFactory();
+      const calls: [string, Record<string, unknown>][] = [];
+      let finish: (value: unknown) => void = () => undefined;
+      const converter = createTauriMarkdownConverter(async (command, args) => {
+        calls.push([command, args ?? {}]);
+        if (command === 'export_markdown') {
+          return new Promise((_resolve, reject) => {
+            finish = () => reject({ code: 'cancelled', message: 'The export was cancelled.' });
+          }) as never;
+        }
+        finish(undefined);
+        return true as never;
+      }, create);
+      const controller = new AbortController();
+      const pending = converter.exportMarkdown('s', 'd', { signal: controller.signal });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+      const started = calls.find(([command]) => command === 'export_markdown');
+      const stopped = calls.find(([command]) => command === 'cancel_markdown_export');
+      expect(stopped?.[1].exportId).toBeDefined();
+      expect(stopped?.[1].exportId).toBe(started?.[1].exportId);
+    });
+
+    it('does not start native work for a signal that is already aborted', async () => {
+      const { create } = channelFactory();
+      const invokeCommand = vi.fn();
+      const converter = createTauriMarkdownConverter(invokeCommand as never, create);
+      const controller = new AbortController();
+      controller.abort();
+      await expect(
+        converter.exportMarkdown('s', 'd', { signal: controller.signal }),
+      ).rejects.toMatchObject({ code: 'cancelled' });
+      expect(invokeCommand).not.toHaveBeenCalled();
+    });
+
+    it('gives each export its own id, so a stale cancel cannot stop a later export', async () => {
+      const { create } = channelFactory();
+      const ids: unknown[] = [];
+      const converter = createTauriMarkdownConverter(async (_command, args) => {
+        ids.push(args?.exportId);
+        return { pageCount: 1, notConverted: [] } as never;
+      }, create);
+      await converter.exportMarkdown('s', 'd');
+      await converter.exportMarkdown('s', 'd');
+      expect(ids[0]).not.toBe(ids[1]);
     });
   });
 });
