@@ -359,6 +359,8 @@ pub fn run() {
             commands::choose_markdown_destination,
             commands::release_markdown_destination,
             commands::markdown_rendition,
+            commands::stored_text_usage,
+            commands::clear_stored_text,
             commands::export_markdown,
             commands::check_markdown_source,
             commands::cancel_markdown_export,
@@ -389,6 +391,7 @@ pub fn run() {
             }
 
             let app_handle = app.handle();
+            commands::expire_stored_text_later(app_handle);
 
             #[cfg(target_os = "macos")]
             smart_zoom::install(app_handle);
