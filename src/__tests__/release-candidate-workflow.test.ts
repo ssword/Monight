@@ -20,7 +20,8 @@ describe('release-candidate packaging workflow', () => {
     expect(workflow).toContain('uses: ./.github/actions/setup-rust');
     expect(workflow).toContain('macos-15');
     expect(workflow).toContain('windows-latest');
-    expect(workflow).toContain('ubuntu-latest');
+    expect(workflow).toContain('os: ubuntu-24.04');
+    expect(workflow).not.toContain('ubuntu-latest');
     expect(workflow).toContain('--bundles app,dmg --target aarch64-apple-darwin');
     expect(workflow).not.toMatch(/universal-apple-darwin|x86_64-apple-darwin/);
     expect(workflow).toContain('--bundles nsis,msi');
