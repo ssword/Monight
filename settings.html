@@ -293,6 +293,30 @@
             background: var(--chrome-pressed);
         }
 
+        .stored-text-summary {
+            margin-top: 6px;
+            font-weight: 600;
+            color: var(--text-primary) !important;
+        }
+
+        .stored-text-error {
+            margin-top: 6px;
+            color: var(--danger-color) !important;
+        }
+
+        .stored-text-error:empty {
+            display: none;
+        }
+
+        .btn[aria-disabled="true"] {
+            opacity: 0.5;
+            cursor: default;
+        }
+
+        .btn[aria-disabled="true"]:hover {
+            background: var(--chrome-hover);
+        }
+
         /* Version Info */
         .version-info {
             background: var(--bg-secondary);
@@ -533,6 +557,17 @@
                     </div>
                     <div class="setting-control">
                         <button class="btn btn-secondary" id="clear-reading-history">Clear History</button>
+                    </div>
+                </div>
+                <div class="setting-item" id="stored-text-setting">
+                    <div class="setting-label">
+                        <h3 id="storedTextLabel">Stored Text</h3>
+                        <p>Text Monight converts from your Documents is kept on this device so scans are not recognized twice. Text unused for 90 days is deleted.</p>
+                        <p id="stored-text-summary" class="stored-text-summary" aria-live="polite">Checking&hellip;</p>
+                        <p id="stored-text-error" class="stored-text-error" role="alert"></p>
+                    </div>
+                    <div class="setting-control">
+                        <button class="btn btn-secondary" id="clear-stored-text" aria-describedby="stored-text-summary">Clear Stored Text</button>
                     </div>
                 </div>
                 <div class="setting-item">
