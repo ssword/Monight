@@ -1,8 +1,8 @@
 import type { ViewMode } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
 import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from '../scripts/filters';
-import type { MarkdownConverter } from './markdown-rendition';
 import { createDocumentQuery, type DocumentQuery, type DocumentRuntime } from './document-queries';
+import type { MarkdownConverter } from './markdown-rendition';
 import type {
   AnnotationEdit,
   NativePdfSaveAdapter,

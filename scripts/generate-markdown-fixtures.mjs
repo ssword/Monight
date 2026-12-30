@@ -24,14 +24,19 @@ function stream(contents, extra = '') {
   return `<< /Length ${Buffer.byteLength(contents, 'latin1')}${extra} >>\nstream\n${contents}\nendstream`;
 }
 
-const text = (font, size, x, y, value) =>
-  `BT /${font} ${size} Tf ${x} ${y} Td (${value}) Tj ET\n`;
+const text = (font, size, x, y, value) => `BT /${font} ${size} Tf ${x} ${y} Td (${value}) Tj ET\n`;
 
 // Page 1: header, heading, paragraph, list, footer and page number.
 const page1 =
   text('F1', 9, 72, 760, 'Quarterly Report Confidential header') +
   text('F2', 24, 72, 700, 'Harbour Overview') +
-  text('F1', 11, 72, 660, 'The harbour handled steady traffic through the quarter and the crews finished the survey early.') +
+  text(
+    'F1',
+    11,
+    72,
+    660,
+    'The harbour handled steady traffic through the quarter and the crews finished the survey early.',
+  ) +
   text('F1', 11, 72, 620, '- Dredging finished on schedule') +
   text('F1', 11, 72, 600, '- Lighting was replaced on the east pier') +
   text('F1', 11, 72, 580, '- Ferry timetables were published') +
@@ -83,9 +88,15 @@ const objects = [
   '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
   '<< /Type /Annot /Subtype /Text /Rect [400 700 420 720] /Contents (Reviewer remark ANNOTATION-MARKER) /Name /Note >>',
-  stream(smallGrey, ' /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8'),
+  stream(
+    smallGrey,
+    ' /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8',
+  ),
   '<< /Type /Annot /Subtype /FreeText /Rect [72 400 300 440] /Contents (Typed note FREETEXT-MARKER) /DA (/Helv 12 Tf 0 g) >>',
-  stream(scan, ' /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8'),
+  stream(
+    scan,
+    ' /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8',
+  ),
 ];
 
 mkdirSync(outputDirectory, { recursive: true });

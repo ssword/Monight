@@ -35,7 +35,10 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
 }
 
 function runtime(saveSource: string | null = 'source-1'): DocumentRuntime {
-  const content = { pageCount: 2, destroy: vi.fn(async () => undefined) } as unknown as DocumentContent;
+  const content = {
+    pageCount: 2,
+    destroy: vi.fn(async () => undefined),
+  } as unknown as DocumentContent;
   return {
     content,
     ...(saveSource ? { saveSource } : {}),
@@ -46,7 +49,11 @@ function runtime(saveSource: string | null = 'source-1'): DocumentRuntime {
 
 async function openReader(converter: MarkdownConverter | undefined, documentRuntime = runtime()) {
   const reader = createReaderActions({
-    initialSession: { schemaVersion: 3, activeDocumentPath: DOCUMENT.filePath, documents: [DOCUMENT] },
+    initialSession: {
+      schemaVersion: 3,
+      activeDocumentPath: DOCUMENT.filePath,
+      documents: [DOCUMENT],
+    },
     projection: { activateDocument: vi.fn(), goToReadingPosition: vi.fn(), closeDocument: vi.fn() },
     persist: vi.fn(),
     markdownConverter: converter,
@@ -105,7 +112,12 @@ describe('Document Query: Markdown Rendition', () => {
   it('returns nothing once the Document closes while converting', async () => {
     let finish: (value: MarkdownRendition) => void = () => undefined;
     const converter = fakeConverter({
-      rendition: vi.fn(() => new Promise<MarkdownRendition>((resolve) => { finish = resolve; })),
+      rendition: vi.fn(
+        () =>
+          new Promise<MarkdownRendition>((resolve) => {
+            finish = resolve;
+          }),
+      ),
     });
     const reader = await openReader(converter);
     const pending = reader.query(DOCUMENT.filePath)?.markdownRendition();
@@ -137,7 +149,9 @@ describe('Document Query: exporting the Markdown Rendition', () => {
     const reader = await openReader(converter, runtime('saved-file-token'));
     const before = reader.snapshot();
 
-    const outcome = await reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' });
+    const outcome = await reader
+      .query(DOCUMENT.filePath)
+      ?.exportMarkdown({ fileName: 'report.md' });
 
     expect(converter.chooseDestination).toHaveBeenCalledWith('report.md');
     expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {
@@ -160,7 +174,12 @@ describe('Document Query: exporting the Markdown Rendition', () => {
   it('releases the destination and writes nothing when the Document closes during the dialog', async () => {
     let choose: (value: typeof destination) => void = () => undefined;
     const converter = fakeConverter({
-      chooseDestination: vi.fn(() => new Promise<typeof destination>((resolve) => { choose = resolve; })),
+      chooseDestination: vi.fn(
+        () =>
+          new Promise<typeof destination>((resolve) => {
+            choose = resolve;
+          }),
+      ),
     });
     const reader = await openReader(converter);
     const pending = reader.query(DOCUMENT.filePath)?.exportMarkdown({ fileName: 'report.md' });

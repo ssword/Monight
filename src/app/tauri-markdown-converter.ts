@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
-  type MarkdownConversionErrorCode,
   MarkdownConversionError,
+  type MarkdownConversionErrorCode,
   type MarkdownConverter,
   type MarkdownExportDestination,
   type MarkdownExportOutcome,
