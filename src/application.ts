@@ -41,6 +41,7 @@ import {
   type MarkupToolbar,
 } from './app/markup-toolbar';
 import { createNativeMenuSync, createReaderMenu } from './app/native-menu';
+import { mountPagesToCheck, type PagesToCheck } from './app/pages-to-check';
 import { createPersistenceCoordinator } from './app/persistence-coordinator';
 import { PresentationController } from './app/presentation-controller';
 import {
@@ -403,6 +404,9 @@ const goToPage = async (page: number, options?: ReaderActionOptions): Promise<vo
 /** The one place Markdown conversion work is scheduled, cancelled and reported. */
 const renditions = createRenditionCoordinator();
 
+/** The list of pages to check after an export; mounted once the page exists. */
+let pagesToCheck: ReturnType<typeof mountPagesToCheck> = null;
+
 /** File ▸ Export as Markdown…: choose pages and a file, then convert with progress. */
 const exportAsMarkdown = createMarkdownExportFlow({
   coordinator: renditions,
@@ -420,6 +424,7 @@ const exportAsMarkdown = createMarkdownExportFlow({
     requestMarkdownExportRange({ pageCount, fileName, signal }),
   requestPassword: ({ fileName, reason, signal }) => requestPdfPassword(fileName, reason, signal),
   notify: showToast,
+  showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
 });
 
 const dispatchReaderAction = async (action: ReaderAction): Promise<void> => {
@@ -942,6 +947,17 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     renditions.subscribe(() => syncReaderMenu());
     mountRenditionProgress({
       coordinator: renditions,
+      restoreFocus: () => document.getElementById('pdf-container')?.focus({ preventScroll: true }),
+    });
+    pagesToCheck = mountPagesToCheck({
+      goTo: (filePath, page) => {
+        const active = activeSessionDocument(readerActions?.snapshot());
+        if (active?.filePath !== filePath) {
+          showToast('Switch to that Document to go to its pages.', 'info');
+          return;
+        }
+        void dispatchReaderAction({ type: 'goToPage', page, recordHistory: true });
+      },
       restoreFocus: () => document.getElementById('pdf-container')?.focus({ preventScroll: true }),
     });
     readerActions.observe((snapshot) => {

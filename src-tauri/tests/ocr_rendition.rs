@@ -2,7 +2,8 @@
 //! real helper and the real OCR engine, on the small scanned fixtures
 //! (`scripts/generate-ocr-fixtures.mjs`). The engine files are fetched by `npm run fetch:ocr-runtime`.
 
-use monight_lib::markdown_protocol::{Limits, PageSource, PageStatus};
+use monight_lib::markdown_protocol::{Limits, PageSource, PageStatus, LOW_CONFIDENCE};
+use monight_lib::markdown_rendition::markdown_destination;
 use monight_lib::markdown_rendition::{Converter, Rendition, RenditionPage};
 use std::sync::OnceLock;
 
@@ -241,7 +242,7 @@ fn a_typed_note_on_a_scanned_page_is_left_out() {
 fn the_rendition_says_which_engine_recognized_it() {
     let ocr = statement().ocr.as_ref().expect("engine identity");
     assert_eq!(ocr.model, "pp-ocrv6-small oar-ocr-v0.7.0");
-    assert!(ocr.handling >= 1);
+    assert!(ocr.handling >= 2);
 }
 
 #[test]
@@ -661,9 +662,9 @@ mod protected {
         let production = helper.split("mod test_hooks").next().unwrap();
         // The renderer is called with no password...
         let call = production
-            .split("run_ocr_pages(")
+            .split(".render_pages(")
             .nth(1)
-            .expect("the OCR call");
+            .expect("the render call");
         assert!(call.split(')').next().unwrap().contains("None"), "{call}");
         // ...and the helper writes no file.
         for forbidden in [
@@ -678,4 +679,130 @@ mod protected {
         // The only variable it sets points the engine at the bundled ONNX Runtime.
         assert_eq!(production.matches("set_var").count(), 1);
     }
+}
+
+fn orientations() -> &'static Rendition {
+    static CELL: OnceLock<Rendition> = OnceLock::new();
+    converted(&CELL, "scanned-orientations.pdf")
+}
+
+fn assert_read_upright(number: u32, expected: &str) {
+    let page = page(orientations(), number);
+    assert_eq!(page.status, PageStatus::Converted);
+    assert!(
+        lines(page)[0].contains(expected),
+        "page {number} not read upright:\n{}",
+        page.markdown
+    );
+    assert!(
+        page.confidence.unwrap_or(0.0) >= 0.9,
+        "page {number}: {:?}",
+        page.confidence
+    );
+}
+
+#[test]
+fn a_page_shown_turned_90_degrees_by_its_rotation_is_read_upright() {
+    assert_read_upright(1, "Notice board");
+}
+
+#[test]
+fn a_page_shown_turned_180_degrees_by_its_rotation_is_read_upright() {
+    assert_read_upright(2, "Notice board");
+}
+
+#[test]
+fn a_page_shown_turned_270_degrees_by_its_rotation_is_read_upright() {
+    assert_read_upright(3, "Notice board");
+}
+
+#[test]
+fn a_scan_whose_pixels_are_turned_90_degrees_is_read_upright() {
+    assert_read_upright(4, "Harbour Account Statement");
+}
+
+#[test]
+fn a_scan_whose_pixels_are_turned_180_degrees_is_read_upright() {
+    assert_read_upright(5, "Harbour Account Statement");
+}
+
+#[test]
+fn a_scan_whose_pixels_are_turned_270_degrees_is_read_upright() {
+    assert_read_upright(6, "Harbour Account Statement");
+}
+
+#[test]
+fn a_turned_scan_keeps_each_amount_on_its_row() {
+    for number in [4, 5, 6] {
+        assert_amounts_stay_with_items(page(orientations(), number));
+    }
+}
+
+#[test]
+fn a_turned_page_with_one_short_line_is_still_read_upright() {
+    assert!(page(orientations(), 7).markdown.contains("Pier 4 closed"));
+}
+
+fn doubtful() -> &'static Rendition {
+    static CELL: OnceLock<Rendition> = OnceLock::new();
+    converted(&CELL, "scanned-doubtful.pdf")
+}
+
+#[test]
+fn a_smudged_page_is_kept_and_listed_as_low_confidence_but_not_as_failed() {
+    let smudged = page(doubtful(), 1);
+    assert_eq!(smudged.status, PageStatus::Converted);
+    assert!(!smudged.markdown.is_empty());
+    let confidence = smudged.confidence.expect("confidence");
+    assert!(confidence < LOW_CONFIDENCE, "{confidence}");
+    assert_eq!(doubtful().low_confidence_pages(), vec![1]);
+    assert!(doubtful().not_converted_pages().is_empty());
+}
+
+#[test]
+fn a_clean_page_and_a_blank_page_are_not_listed() {
+    assert!(page(doubtful(), 2).confidence.unwrap() >= LOW_CONFIDENCE);
+    assert_eq!(page(doubtful(), 3).confidence, None);
+    assert!(!doubtful().low_confidence_pages().contains(&2));
+    assert!(!doubtful().low_confidence_pages().contains(&3));
+}
+
+#[test]
+fn an_export_says_which_pages_are_doubtful() {
+    let folder = tempfile::tempdir().unwrap();
+    let destination = markdown_destination(&folder.path().join("out.md")).unwrap();
+    let outcome = recognizing()
+        .export(
+            &fixture("scanned-doubtful.pdf"),
+            None,
+            Limits::OCR,
+            &destination,
+        )
+        .unwrap();
+    assert_eq!(outcome.low_confidence, vec![1]);
+    assert!(outcome.not_converted.is_empty());
+    let file = std::fs::read_to_string(folder.path().join("out.md")).unwrap();
+    assert!(file.contains("<!-- Page 1 (OCR) -->"), "{file}");
+}
+
+fn small_print() -> &'static Rendition {
+    static CELL: OnceLock<Rendition> = OnceLock::new();
+    converted(&CELL, "scanned-small-print.pdf")
+}
+
+/// An A4 scan with 3.6 pt print in English and Simplified Chinese. The 2 million pixel budget
+/// renders it at 144 dpi, where the first line of the page is lost.
+#[test]
+fn small_print_on_an_a4_scan_is_read_in_full() {
+    let page = page(small_print(), 1);
+    assert_eq!(
+        page.markdown.matches("Terms of carriage for goods").count(),
+        6,
+        "{}",
+        page.markdown
+    );
+    for line in lines(page) {
+        assert!(!line.is_empty());
+    }
+    assert!(page.confidence.unwrap() >= LOW_CONFIDENCE);
 }

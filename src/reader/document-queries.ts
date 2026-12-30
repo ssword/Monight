@@ -268,6 +268,7 @@ export function createDocumentQuery({
           passwordProtected: outcome.passwordProtected,
           pageCount: outcome.pageCount,
           notConverted: [...outcome.notConverted],
+          lowConfidence: [...outcome.lowConfidence],
         };
       } finally {
         password = undefined;

@@ -594,6 +594,61 @@ mod failures {
     }
 
     #[test]
+    fn a_page_that_stops_the_helper_fails_alone_and_the_others_still_convert() {
+        let seen = std::sync::Mutex::new(Vec::new());
+        let control = Control::new(CancelToken::default()).on_progress(|done| {
+            seen.lock().unwrap().push(done);
+        });
+        let rendition = converter()
+            .convert_with_test_hook_controlled(
+                &fixture("markdown/mixed-report.pdf"),
+                Limits::TEXT_LAYER,
+                "abortAtPage=2",
+                &control,
+            )
+            .expect("the other pages convert");
+        let numbers: Vec<u32> = rendition.pages.iter().map(|p| p.page).collect();
+        assert_eq!(numbers, vec![1, 2, 3, 4]);
+        assert_eq!(page(&rendition, 2).status, PageStatus::Failed);
+        assert!(page(&rendition, 2).markdown.is_empty());
+        for number in [1, 3] {
+            assert_eq!(page(&rendition, number).status, PageStatus::Converted);
+        }
+        assert_eq!(rendition.not_converted_pages().first(), Some(&2));
+        assert!(rendition
+            .markdown_file()
+            .contains("<!-- Page 2 (could not be converted) -->"));
+        // Progress keeps counting across the restart, the failed page included.
+        assert_eq!(*seen.lock().unwrap(), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn a_last_page_that_stops_the_helper_fails_alone() {
+        let rendition = converter()
+            .convert_with_test_hook(
+                &fixture("markdown/mixed-report.pdf"),
+                Limits::TEXT_LAYER,
+                "abortAtPage=4",
+            )
+            .expect("the other pages convert");
+        assert_eq!(rendition.pages.len(), 4);
+        assert_eq!(page(&rendition, 4).status, PageStatus::Failed);
+        assert_eq!(page(&rendition, 3).status, PageStatus::Converted);
+    }
+
+    #[test]
+    fn a_helper_that_stops_on_every_page_is_still_a_failed_conversion() {
+        let error = converter()
+            .convert_with_test_hook(
+                &fixture("markdown/mixed-report.pdf"),
+                Limits::TEXT_LAYER,
+                "abortAtPage=all",
+            )
+            .unwrap_err();
+        assert_eq!(error, ConvertError::Crashed);
+    }
+
+    #[test]
     fn a_helper_over_its_memory_limit_is_reported() {
         let limits = Limits {
             memory_bytes: 400 * 1024 * 1024,

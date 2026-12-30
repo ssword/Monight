@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Mean confidence below which a recognized page is worth checking by the reader. From the
+/// OCR quality trial (#203): every upright page with text scored 0.910 or more, and every
+/// unusable one 0.711 or less.
+pub const LOW_CONFIDENCE: f32 = 0.9;
+
 /// Limits are values in the request so later modes (OCR needs far more memory and time)
 /// can ask for a different profile.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -37,8 +42,9 @@ impl Limits {
 
     /// Pages that may need OCR. Measured peak with the 2 million pixel render budget: 0.75 GB on
     /// a 14-page public book, 0.4 GB on 17 real scans, flat over 34 pages; 2.5 GiB leaves room for
-    /// the second engine worker that machines with 8 or more cores start. The engine's models and a rendered page take memory the text
-    /// path never does. The CPU figure is a backstop for a runaway: the wall-clock limit,
+    /// the second engine worker that machines with 8 or more cores start. A page of small print
+    /// is read a second time at up to 3 million pixels, which peaked at 0.75 GB on A4 scans.
+    /// The engine's models and a rendered page take memory the text path never does. The CPU figure is a backstop for a runaway: the wall-clock limit,
     /// which grows with the page count, is what normally ends a stuck conversion.
     pub const OCR: Limits = Limits {
         memory_bytes: 2560 * 1024 * 1024,

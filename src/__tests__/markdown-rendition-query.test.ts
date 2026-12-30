@@ -34,6 +34,7 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
       passwordProtected: false,
       pageCount: 2,
       notConverted: [2],
+      lowConfidence: [],
     })),
     ...overrides,
   };
@@ -160,7 +161,12 @@ describe('Document Query: exporting the Markdown Rendition', () => {
 
     expect(converter.chooseDestination).toHaveBeenCalledWith('report.md');
     expect(converter.exportMarkdown).toHaveBeenCalledWith('saved-file-token', 'dest-1', {});
-    expect(outcome).toEqual({ passwordProtected: false, pageCount: 2, notConverted: [2] });
+    expect(outcome).toEqual({
+      passwordProtected: false,
+      pageCount: 2,
+      notConverted: [2],
+      lowConfidence: [],
+    });
     expect(reader.snapshot()).toEqual(before);
   });
 
@@ -281,6 +287,7 @@ describe('Document Query: exporting the Markdown Rendition', () => {
           passwordProtected: true,
           pageCount: 2,
           notConverted: [],
+          lowConfidence: [],
         })),
       });
       const requestPassword = vi.fn(async () => {

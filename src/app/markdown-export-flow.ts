@@ -7,6 +7,7 @@ import type { DocumentQuery } from '../reader/document-queries';
 import type { MarkdownConversionError, MarkdownExportOutcome } from '../reader/markdown-rendition';
 import type { PageRangeResult } from '../reader/page-range';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
+import type { PagesToCheck } from './pages-to-check';
 
 export interface RangeRequest {
   readonly pageCount: number;
@@ -35,17 +36,26 @@ export interface MarkdownExportFlowOptions {
   /** Asks for the Document's password; null when the reader cancels. */
   readonly requestPassword: (request: PasswordRequest) => Promise<string | null>;
   readonly notify: (message: string, kind: 'info' | 'error') => void;
+  /** Lists the pages worth checking; only called when there are some. */
+  readonly showPagesToCheck: (list: PagesToCheck) => void;
 }
 
 const pagesLabel = (count: number): string => `${count} ${count === 1 ? 'page' : 'pages'}`;
 
 function summary(outcome: MarkdownExportOutcome): string {
-  const done = `Exported ${pagesLabel(outcome.pageCount)} as Markdown.`;
+  let text = `Exported ${pagesLabel(outcome.pageCount)} as Markdown.`;
   const missing = outcome.notConverted;
-  if (missing.length === 0) return done;
-  const shown = missing.slice(0, 5).join(', ');
-  const more = missing.length > 5 ? ', …' : '';
-  return `${done} ${pagesLabel(missing.length)} could not be converted (${missing.length === 1 ? 'page' : 'pages'} ${shown}${more}).`;
+  if (missing.length > 0) {
+    const shown = missing.slice(0, 5).join(', ');
+    const more = missing.length > 5 ? ', …' : '';
+    text += ` ${pagesLabel(missing.length)} could not be converted (${missing.length === 1 ? 'page' : 'pages'} ${shown}${more}).`;
+  }
+  const doubtful = outcome.lowConfidence;
+  if (doubtful.length > 0) {
+    text += ` ${pagesLabel(doubtful.length)} may contain errors.`;
+  }
+  if (missing.length > 0 || doubtful.length > 0) text += ' See the list of pages to check.';
+  return text;
 }
 
 export function createMarkdownExportFlow({
@@ -55,6 +65,7 @@ export function createMarkdownExportFlow({
   requestRange,
   requestPassword,
   notify,
+  showPagesToCheck,
 }: MarkdownExportFlowOptions): { start(): Promise<void> } {
   return {
     async start() {
@@ -97,7 +108,17 @@ export function createMarkdownExportFlow({
       }
       const result = await started.result;
       if (result.status === 'completed') {
-        if (result.value) notify(summary(result.value), 'info');
+        if (result.value) {
+          notify(summary(result.value), 'info');
+          if (result.value.notConverted.length > 0 || result.value.lowConfidence.length > 0) {
+            showPagesToCheck({
+              filePath: target.filePath,
+              title: target.title,
+              failed: result.value.notConverted,
+              lowConfidence: result.value.lowConfidence,
+            });
+          }
+        }
       } else if (result.status === 'cancelled') {
         notify('Export cancelled. No file was saved.', 'info');
       } else {

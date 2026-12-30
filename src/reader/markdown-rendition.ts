@@ -57,6 +57,8 @@ export interface MarkdownExportOutcome {
   readonly pageCount: number;
   /** Pages the file marks as not converted. */
   readonly notConverted: readonly number[];
+  /** Pages the file includes whose recognized text is below the confidence cutoff (0.9). */
+  readonly lowConfidence: readonly number[];
 }
 
 /** What opening a Document for export showed, before any page was converted. */
