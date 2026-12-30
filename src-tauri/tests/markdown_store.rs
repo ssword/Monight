@@ -1486,8 +1486,8 @@ fn a_scan_whose_first_page_stops_the_helper_still_exports_its_other_pages() {
     let crashing = recognizing(home.path()).with_helper_hook("abortAtPage=1");
     let rendition = convert_ocr(&crashing, &fixture("ocr/scanned-statement.pdf"), None);
     assert_eq!(rendition.pages[0].status, PageStatus::Failed);
+    assert_eq!(rendition.pages[2].status, PageStatus::Converted);
 }
-assert_eq!(rendition.pages[2].status, PageStatus::Converted);
 
 // ---- usage, clearing and expiry (Settings) ----
 
