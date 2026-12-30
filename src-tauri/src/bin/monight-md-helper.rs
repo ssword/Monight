@@ -81,7 +81,7 @@ fn run() -> Result<(), i32> {
 
 /// Bumped whenever a change to how recognized pages are rendered, laid out in lines or
 /// escaped would alter a page's text, so stored Recognized Text is converted again.
-const OCR_HANDLING: u32 = 1;
+const OCR_HANDLING: u32 = 2;
 
 fn ocr_identity() -> Option<OcrIdentity> {
     Some(OcrIdentity {
@@ -302,8 +302,8 @@ mod ocr {
     use super::ocr_runtime;
     use super::protocol::{PageSource, PageStatus, RenditionPage};
     use pdf_inspector::vision::{
-        run_ocr_pages, ModelDownloadPolicy, ModelStore, OarOcrEngine, OcrMode, OcrOptions, OcrPage,
-        OcrRun, PdfiumRenderer, RenderOptions, PP_OCR_V6_SMALL,
+        ModelDownloadPolicy, ModelStore, OarOcrEngine, OcrEngine, OcrMode, OcrOptions, OcrPage,
+        PageTransform, PdfiumRenderer, RenderOptions, RenderedPage, PP_OCR_V6_SMALL,
     };
 
     /// Pages are rendered at 200 dpi: 150 lost a line of small print in the quality trial.
@@ -334,11 +334,42 @@ mod ocr {
 
     /// 200 dpi, lowered so the page's bitmap stays within the pixel budget.
     pub fn render_dpi(points: Option<(f64, f64)>) -> f32 {
+        render_dpi_for(points, pixel_budget())
+    }
+
+    fn render_dpi_for(points: Option<(f64, f64)>, budget: u64) -> f32 {
         let (width, height) = points.unwrap_or(LETTER_POINTS);
         let square_inches = width * height / (72.0 * 72.0);
-        let affordable = (pixel_budget() as f64 / square_inches).sqrt() as f32;
+        let affordable = (budget as f64 / square_inches).sqrt() as f32;
         affordable.clamp(MINIMUM_DPI, RENDER_DPI)
     }
+
+    /// Mean confidence below which a page is worth checking, from the quality trial (#203):
+    /// every upright page with text scored 0.910 or more and every unusable page 0.711 or less.
+    const CUTOFF: f32 = 0.9;
+    /// Another orientation replaces the first reading only when it reads at least this many times
+    /// as much confident text.
+    const ORIENTATION_GAIN: f32 = 1.25;
+    /// A page whose typical line is shorter than this (in points) is read again at a higher resolution.
+    const SMALL_PRINT_POINTS: f32 = 9.0;
+    /// The higher resolution replaces the first reading only when it reads this many times as much.
+    const CLOSER_LOOK_GAIN: f32 = 1.03;
+    /// Pixels for the second, closer reading of a page.
+    const CLOSER_PIXEL_BUDGET: u64 = 4_000_000;
+
+    fn closer_budget() -> u64 {
+        #[cfg(debug_assertions)]
+        {
+            let overridden = CLOSER_OVERRIDE.load(std::sync::atomic::Ordering::SeqCst);
+            if overridden > 0 {
+                return overridden;
+            }
+        }
+        CLOSER_PIXEL_BUDGET
+    }
+
+    #[cfg(debug_assertions)]
+    pub static CLOSER_OVERRIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     /// Below this mean confidence a page holds no text, only noise from a blank page or a
     /// picture (the trial measured 0.13). It is not a failed page and not a doubtful one.
     const NO_TEXT_BELOW: f32 = 0.3;
@@ -427,61 +458,265 @@ mod ocr {
                 self.loaded = Some(Self::load().map_err(Failure::Unavailable)?);
             }
             let loaded = self.loaded.as_ref().expect("loaded above");
-            // The place to retry a low-confidence page in the other three orientations:
-            // wrap this call, keep the best of four results.
-            let recognized = recognize_upright(loaded, pdf, page, render_dpi(points))
-                .map_err(|_| Failure::Page)?;
-            let spans: Vec<Span> = recognized
-                .spans
-                .iter()
-                .map(|span| Span {
-                    text: span.text.clone(),
-                    corners: span.polygon.points.map(|p| (p.x, p.y)),
-                })
-                .collect();
-            let characters: usize = spans.iter().map(|s| s.text.trim().chars().count()).sum();
-            let confidence = recognized.mean_confidence.filter(|c| {
-                *c >= NO_TEXT_BELOW
-                    && (characters > STRAY_MARK_CHARACTERS || *c >= STRAY_MARK_BELOW)
-            });
-            let has_text = confidence.is_some() && characters > 0;
-            Ok(RenditionPage {
+            let dpi = render_dpi(points);
+            let (rendered, mut best) = read_page(loaded, pdf, page, dpi)?;
+            let mut turned_by = 0;
+            // A page with text below the cutoff is tried in the other three orientations.
+            // A blank page or a picture has no confidence, so it is never retried.
+            // The engine reads text turned one way (90 degrees) with high confidence, but its
+            // lines come out sideways and a row's cells part. Such a page is turned upright too.
+            if best.is_doubtful() || best.sideways {
+                for quarter in [1, 3, 2] {
+                    let turned = turn(&rendered, quarter).ok_or(Failure::Page)?;
+                    let candidate = read(loaded, &turned)?;
+                    if candidate.beats(&best) || candidate.uprights(&best) {
+                        best = candidate;
+                        turned_by = quarter;
+                    }
+                    if !best.is_doubtful() && !best.sideways {
+                        break;
+                    }
+                }
+            }
+            if best.wants_a_closer_look() && dpi < RENDER_DPI {
+                let closer = render_dpi_for(points, closer_budget());
+                if closer > dpi + 1.0 {
+                    if let Ok((rendered, _)) = render_only(loaded, pdf, page, closer) {
+                        let rendered = if turned_by == 0 {
+                            Some(rendered)
+                        } else {
+                            turn(&rendered, turned_by)
+                        };
+                        if let Some(closer) = rendered.and_then(|r| read(loaded, &r).ok()) {
+                            if closer.beats_by(&best, CLOSER_LOOK_GAIN) {
+                                best = closer;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(best.into_page(page))
+        }
+    }
+
+    /// What the engine read on one rendering of a page.
+    struct Reading {
+        spans: Vec<Span>,
+        /// Mean confidence, `None` when the page holds no text (see `NO_TEXT_BELOW`).
+        confidence: Option<f32>,
+        /// Characters read, each weighted by the confidence of its line. Mean confidence alone
+        /// cannot compare two readings of one page: a wrong orientation can read a few
+        /// characters surely, or many badly. The weighted count rewards reading more of the page
+        /// and is small for noise, so a page with little text still chooses its true orientation.
+        weight: f32,
+        /// Height of the typical line, in points.
+        line_height: f32,
+        /// Most of the text runs in vertical lines.
+        sideways: bool,
+    }
+
+    impl Reading {
+        fn is_doubtful(&self) -> bool {
+            self.confidence.is_some_and(|c| c < CUTOFF)
+        }
+
+        fn has_text(&self) -> bool {
+            self.confidence.is_some()
+        }
+
+        /// Another orientation wins only by reading clearly more of the page, no less surely.
+        fn beats(&self, other: &Reading) -> bool {
+            self.beats_by(other, ORIENTATION_GAIN)
+        }
+
+        /// A sideways reading is replaced by an upright one that reads as much text as surely.
+        /// Text that really is vertical turns into noise when turned, so it is kept.
+        fn uprights(&self, sideways: &Reading) -> bool {
+            sideways.sideways
+                && !self.sideways
+                && match (self.confidence, sideways.confidence) {
+                    (Some(mine), Some(theirs)) => {
+                        mine >= theirs - 0.02 && self.weight >= sideways.weight * 0.9
+                    }
+                    _ => false,
+                }
+        }
+
+        fn beats_by(&self, other: &Reading, gain: f32) -> bool {
+            match (self.confidence, other.confidence) {
+                (Some(mine), Some(theirs)) => mine >= theirs && self.weight > other.weight * gain,
+                (Some(_), None) => true,
+                _ => false,
+            }
+        }
+
+        fn wants_a_closer_look(&self) -> bool {
+            self.has_text() && (self.is_doubtful() || self.line_height < SMALL_PRINT_POINTS)
+        }
+
+        fn into_page(self, page: u32) -> RenditionPage {
+            let has_text = self.has_text();
+            RenditionPage {
                 page,
                 status: PageStatus::Converted,
                 markdown: if has_text {
-                    page_markdown(&spans)
+                    page_markdown(&self.spans)
                 } else {
                     String::new()
                 },
                 source: Some(PageSource::RecognizedText),
-                confidence: if has_text { confidence } else { None },
-            })
+                confidence: if has_text { self.confidence } else { None },
+            }
         }
     }
 
-    fn recognize_upright(loaded: &Loaded, pdf: &[u8], page: u32, dpi: f32) -> Result<OcrPage, ()> {
+    fn render_only(
+        loaded: &Loaded,
+        pdf: &[u8],
+        page: u32,
+        dpi: f32,
+    ) -> Result<(RenderedPage, ()), Failure> {
         // Annotations are the reader's notes or someone else's, not the Document's text.
         let render = RenderOptions::new()
             .dpi(dpi)
             .annotations(false)
             .form_fields(false)
             // Rounding can add a row and a column to the budgeted bitmap.
-            .max_output_bytes_per_page(pixel_budget() * 3 + 4 * 1024 * 1024);
-        let run: OcrRun = run_ocr_pages(
-            &loaded.renderer,
-            &loaded.engine,
-            pdf,
-            &[page],
-            None,
-            &render,
-            &loaded.options,
+            .max_output_bytes_per_page(pixel_budget().max(closer_budget()) * 3 + 4 * 1024 * 1024);
+        let mut pages = loaded
+            .renderer
+            .render_pages(pdf, &[page], None, &render)
+            .map_err(|_| Failure::Page)?;
+        match pages.pop() {
+            Some(rendered) if pages.is_empty() => Ok((rendered, ())),
+            _ => Err(Failure::Page),
+        }
+    }
+
+    fn read_page(
+        loaded: &Loaded,
+        pdf: &[u8],
+        page: u32,
+        dpi: f32,
+    ) -> Result<(RenderedPage, Reading), Failure> {
+        let (rendered, ()) = render_only(loaded, pdf, page, dpi)?;
+        let reading = read(loaded, &rendered)?;
+        Ok((rendered, reading))
+    }
+
+    fn read(loaded: &Loaded, rendered: &RenderedPage) -> Result<Reading, Failure> {
+        let mut pages = loaded
+            .engine
+            .recognize(std::slice::from_ref(rendered), &loaded.options)
+            .map_err(|_| Failure::Page)?;
+        let recognized: OcrPage = pages.pop().ok_or(Failure::Page)?;
+        let points_per_pixel = 72.0 / dpi_of(rendered);
+        let spans: Vec<Span> = recognized
+            .spans
+            .iter()
+            .map(|span| Span {
+                text: span.text.clone(),
+                corners: span.polygon.points.map(|p| (p.x, p.y)),
+            })
+            .collect();
+        let characters: usize = spans.iter().map(|s| s.text.trim().chars().count()).sum();
+        let confidence = recognized.mean_confidence.filter(|c| {
+            *c >= NO_TEXT_BELOW && (characters > STRAY_MARK_CHARACTERS || *c >= STRAY_MARK_BELOW)
+        });
+        let confidence = confidence.filter(|_| characters > 0);
+        let weight = recognized
+            .spans
+            .iter()
+            .map(|s| s.text.trim().chars().count() as f32 * s.confidence)
+            .sum();
+        let mut heights: Vec<f32> = recognized
+            .spans
+            .iter()
+            .map(|s| line_thickness(&s.polygon.points) * points_per_pixel)
+            .collect();
+        heights.sort_by(f32::total_cmp);
+        let line_height = heights.get(heights.len() / 2).copied().unwrap_or(f32::MAX);
+        let vertical: usize = recognized
+            .spans
+            .iter()
+            .filter(|s| is_vertical(&s.polygon.points))
+            .map(|s| s.text.trim().chars().count())
+            .sum();
+        Ok(Reading {
+            spans,
+            confidence,
+            weight,
+            line_height,
+            sideways: characters > 0 && vertical * 10 > characters * 6,
+        })
+    }
+
+    fn is_vertical(corners: &[pdf_inspector::vision::ImagePoint; 4]) -> bool {
+        let side = |a: usize, b: usize| {
+            ((corners[a].x - corners[b].x).powi(2) + (corners[a].y - corners[b].y).powi(2)).sqrt()
+        };
+        side(1, 2) > side(0, 1) * 1.5
+    }
+
+    /// The shorter side of a line's box: its height whichever way the line runs.
+    fn line_thickness(corners: &[pdf_inspector::vision::ImagePoint; 4]) -> f32 {
+        let side = |a: usize, b: usize| {
+            ((corners[a].x - corners[b].x).powi(2) + (corners[a].y - corners[b].y).powi(2)).sqrt()
+        };
+        side(0, 1).min(side(1, 2))
+    }
+
+    /// The resolution a rendered page was made at, from its size in points and in pixels.
+    fn dpi_of(rendered: &RenderedPage) -> f32 {
+        rendered.width() as f32 * 72.0 / rendered.page_width().max(1.0)
+    }
+
+    /// The page turned clockwise by `quarter` quarter turns, as the engine sees an upright page.
+    fn turn(rendered: &RenderedPage, quarter: u32) -> Option<RenderedPage> {
+        let (width, height) = (rendered.width() as usize, rendered.height() as usize);
+        let bytes = rendered.format().bytes_per_pixel();
+        let (new_width, new_height) = if quarter % 2 == 1 {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let mut pixels = vec![0u8; new_width * new_height * bytes];
+        for y in 0..height {
+            for x in 0..width {
+                let (nx, ny) = match quarter {
+                    1 => (height - 1 - y, x),
+                    2 => (width - 1 - x, height - 1 - y),
+                    _ => (y, width - 1 - x),
+                };
+                let from = y * rendered.stride() + x * bytes;
+                let to = (ny * new_width + nx) * bytes;
+                pixels[to..to + bytes].copy_from_slice(&rendered.pixels()[from..from + bytes]);
+            }
+        }
+        let (page_width, page_height) = if quarter % 2 == 1 {
+            (rendered.page_height(), rendered.page_width())
+        } else {
+            (rendered.page_width(), rendered.page_height())
+        };
+        let transform = PageTransform::from_corners(
+            new_width as u32,
+            new_height as u32,
+            (0.0, f64::from(page_height)),
+            (f64::from(page_width), f64::from(page_height)),
+            (0.0, 0.0),
+        )?;
+        RenderedPage::new(
+            rendered.page(),
+            page_width,
+            page_height,
+            new_width as u32,
+            new_height as u32,
+            new_width * bytes,
+            rendered.format(),
+            pixels,
+            transform,
         )
-        .map_err(|_| ())?;
-        run.pages
-            .into_iter()
-            .next()
-            .map(|routed| routed.ocr)
-            .ok_or(())
+        .ok()
     }
 }
 
@@ -553,6 +788,10 @@ mod test_hooks {
     pub fn run(hook: &str) {
         match hook {
             "abort" => std::process::abort(),
+            budget if budget.starts_with("closer=") => super::ocr::CLOSER_OVERRIDE.store(
+                budget["closer=".len()..].parse().unwrap_or(0),
+                std::sync::atomic::Ordering::SeqCst,
+            ),
             budget if budget.starts_with("pixels=") => super::ocr::BUDGET_OVERRIDE.store(
                 budget["pixels=".len()..].parse().unwrap_or(0),
                 std::sync::atomic::Ordering::SeqCst,

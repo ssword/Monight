@@ -241,7 +241,7 @@ fn a_typed_note_on_a_scanned_page_is_left_out() {
 fn the_rendition_says_which_engine_recognized_it() {
     let ocr = statement().ocr.as_ref().expect("engine identity");
     assert_eq!(ocr.model, "pp-ocrv6-small oar-ocr-v0.7.0");
-    assert!(ocr.handling >= 1);
+    assert!(ocr.handling >= 2);
 }
 
 #[test]
@@ -678,4 +678,66 @@ mod protected {
         // The only variable it sets points the engine at the bundled ONNX Runtime.
         assert_eq!(production.matches("set_var").count(), 1);
     }
+}
+
+fn orientations() -> &'static Rendition {
+    static CELL: OnceLock<Rendition> = OnceLock::new();
+    converted(&CELL, "scanned-orientations.pdf")
+}
+
+fn assert_read_upright(number: u32, expected: &str) {
+    let page = page(orientations(), number);
+    assert_eq!(page.status, PageStatus::Converted);
+    assert!(
+        lines(page)[0].contains(expected),
+        "page {number} not read upright:\n{}",
+        page.markdown
+    );
+    assert!(
+        page.confidence.unwrap_or(0.0) >= 0.9,
+        "page {number}: {:?}",
+        page.confidence
+    );
+}
+
+#[test]
+fn a_page_shown_turned_90_degrees_by_its_rotation_is_read_upright() {
+    assert_read_upright(1, "Notice board");
+}
+
+#[test]
+fn a_page_shown_turned_180_degrees_by_its_rotation_is_read_upright() {
+    assert_read_upright(2, "Notice board");
+}
+
+#[test]
+fn a_page_shown_turned_270_degrees_by_its_rotation_is_read_upright() {
+    assert_read_upright(3, "Notice board");
+}
+
+#[test]
+fn a_scan_whose_pixels_are_turned_90_degrees_is_read_upright() {
+    assert_read_upright(4, "Harbour Account Statement");
+}
+
+#[test]
+fn a_scan_whose_pixels_are_turned_180_degrees_is_read_upright() {
+    assert_read_upright(5, "Harbour Account Statement");
+}
+
+#[test]
+fn a_scan_whose_pixels_are_turned_270_degrees_is_read_upright() {
+    assert_read_upright(6, "Harbour Account Statement");
+}
+
+#[test]
+fn a_turned_scan_keeps_each_amount_on_its_row() {
+    for number in [4, 5, 6] {
+        assert_amounts_stay_with_items(page(orientations(), number));
+    }
+}
+
+#[test]
+fn a_turned_page_with_one_short_line_is_still_read_upright() {
+    assert!(page(orientations(), 7).markdown.contains("Pier 4 closed"));
 }

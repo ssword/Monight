@@ -32,15 +32,19 @@ const STYLE = `
   .cols { display: flex; gap: 90px; margin-top: 26px; } .cols div { width: 385px; } .cols p { white-space: normal; font-size: 28px; line-height: 40px; }
 `;
 
-async function raster(browser, body, { skew = 0, width = WIDTH, height = HEIGHT } = {}) {
+/** `turn` physically turns the scanned pixels (90, 180 or 270 degrees clockwise), as a page fed in sideways is. */
+async function raster(browser, body, { skew = 0, width = WIDTH, height = HEIGHT, turn = 0 } = {}) {
+  const sideways = turn === 90 || turn === 270;
+  const [outerWidth, outerHeight] = sideways ? [height, width] : [width, height];
+  const shift = { 0: [0, 0], 90: [height, 0], 180: [width, height], 270: [0, width] }[turn];
   const page = await browser.newPage({
-    viewport: { width, height },
+    viewport: { width: outerWidth, height: outerHeight },
     deviceScaleFactor: 1,
   });
   await page.setContent(
-    `<style>${STYLE}</style><div id="sheet" style="width:${width}px;height:${height}px"><div id="content" style="transform: rotate(${skew}deg); width:${width - 140}px">${body}</div></div>`,
+    `<style>${STYLE}</style><div id="outer" style="position:relative;overflow:hidden;width:${outerWidth}px;height:${outerHeight}px"><div id="sheet" style="position:absolute;left:0;top:0;transform-origin:0 0;transform:translate(${shift[0]}px,${shift[1]}px) rotate(${turn}deg);width:${width}px;height:${height}px"><div id="content" style="transform: rotate(${skew}deg); width:${width - 140}px">${body}</div></div></div>`,
   );
-  const jpeg = await page.locator('#sheet').screenshot({ type: 'jpeg', quality: 55 });
+  const jpeg = await page.locator('#outer').screenshot({ type: 'jpeg', quality: 55 });
   await page.close();
   return jpeg;
 }
@@ -87,7 +91,7 @@ function scannedDocument(pages) {
     kids.push(`${pageNumber} 0 R`);
     const [pixelWidth, pixelHeight] = page.pixels ?? [WIDTH, HEIGHT];
     const [pointsWidth, pointsHeight] = page.points ?? [POINTS_WIDTH, POINTS_HEIGHT];
-    const media = `/MediaBox [0 0 ${pointsWidth} ${pointsHeight.toFixed(2)}]`;
+    const media = `/MediaBox [0 0 ${pointsWidth} ${pointsHeight.toFixed(2)}]${page.rotate ? ` /Rotate ${page.rotate}` : ''}`;
     if (page.blank) {
       objects.push(`<< /Type /Page /Parent 2 0 R ${media} >>`);
       continue;
@@ -180,6 +184,32 @@ const structureBody = `
 const shapesBody = `<div style="position:absolute;left:120px;top:140px;width:420px;height:420px;border-radius:210px;background:#4a6a8a"></div>
   <div style="position:absolute;left:320px;top:700px;width:450px;height:260px;background:#a67c52"></div>`;
 
+const sparseBody = `<p>Pier 4 closed.</p>`;
+
+// An A4 sheet scanned at 200 dpi, covered in print of about 6.5 pt: 18 px at that resolution.
+const A4_PIXELS = [1654, 2339];
+const A4_POINTS = [595.28, 841.89];
+const smallPrintLines = [
+  ['Terms of carriage for goods landed at the harbour warehouse.', '货物入库条款及仓储费用说明。'],
+  ['Storage is charged per day after the third day of arrival.', '到货三日后按日计收仓储费。'],
+  ['Perishable cargo must be collected within twenty four hours.', '易腐货物须在二十四小时内提取。'],
+  ['The harbour office is open from eight until five on weekdays.', '港务办公室工作日八点至五点开放。'],
+  ['Claims for damage must be made in writing before removal.', '货物损坏须在提货前书面提出索赔。'],
+  ['Lamp oil and paint are stored apart from rope and canvas.', '灯油和油漆与绳索帆布分开存放。'],
+  ['Ferry timetables are posted at pier four every Monday.', '渡轮时刻表每周一张贴于四号码头。'],
+  ['A receipt is issued for every payment taken at the counter.', '柜台收款均出具收据。'],
+];
+const smallPrintBody = `<style>#content p, #content div.line { font-size: 18px; line-height: 26px; }</style>${[
+  ...smallPrintLines,
+  ...smallPrintLines,
+  ...smallPrintLines,
+  ...smallPrintLines,
+  ...smallPrintLines,
+  ...smallPrintLines,
+]
+  .map(([english, chinese]) => `<p>${english} <span class="hans">${chinese}</span></p>`)
+  .join('')}`;
+
 const plainBody = `
   <p>Fresh scanned sentence about lanterns.</p>
   <p>Second line stays below it.</p>`;
@@ -187,28 +217,30 @@ const plainBody = `
 mkdirSync(outputDirectory, { recursive: true });
 const browser = await chromium.launch();
 try {
-  const write = (name, document) => {
+  // `node scripts/generate-ocr-fixtures.mjs scanned-orientations.pdf` writes only the named files, so a
+  // new fixture does not rewrite the committed ones with different JPEG bytes.
+  const only = process.argv.slice(2);
+  const write = async (name, build) => {
+    if (only.length > 0 && !only.includes(name)) return;
+    const document = await build();
     writeFileSync(join(outputDirectory, name), document);
     console.log(`Wrote ${join(outputDirectory, name)} (${document.length} bytes)`);
   };
-  write(
-    'scanned-statement.pdf',
+  await write('scanned-statement.pdf', async () =>
     scannedDocument([
       { jpeg: await raster(browser, statementBody) },
       { jpeg: await raster(browser, statementBody, { skew: 2 }) },
       { jpeg: await raster(browser, statementBody, { skew: 5 }) },
     ]),
   );
-  write(
-    'scanned-layouts.pdf',
+  await write('scanned-layouts.pdf', async () =>
     scannedDocument([
       { jpeg: await raster(browser, languagesBody) },
       { jpeg: await raster(browser, columnsBody) },
       { jpeg: await raster(browser, structureBody) },
     ]),
   );
-  write(
-    'scanned-special.pdf',
+  await write('scanned-special.pdf', async () =>
     scannedDocument([
       { blank: true },
       { jpeg: await raster(browser, shapesBody) },
@@ -218,13 +250,41 @@ try {
   );
   // A scan stored at one pixel per point: a 3000 x 4000 point page box. At a fixed 200 dpi this would be
   // an 8333 x 11111 pixel bitmap.
-  write(
-    'scanned-huge-page.pdf',
+  await write('scanned-huge-page.pdf', async () =>
     scannedDocument([
       {
         jpeg: await raster(browser, statementBody, { width: 3000, height: 4000 }),
         pixels: [3000, 4000],
         points: [3000, 4000],
+      },
+    ]),
+  );
+  // Pages 1-3 are upright scans shown turned by /Rotate; pages 4-6 are scans whose pixels are turned and
+  // whose page box matches them, as a sheet fed in sideways is. Page 7 is a short line of text, turned.
+  const sideways = (turn) => ({
+    pixels: turn === 90 || turn === 270 ? [HEIGHT, WIDTH] : [WIDTH, HEIGHT],
+    points:
+      turn === 90 || turn === 270
+        ? [POINTS_HEIGHT, POINTS_WIDTH]
+        : [POINTS_WIDTH, POINTS_HEIGHT],
+  });
+  await write('scanned-orientations.pdf', async () =>
+    scannedDocument([
+      { jpeg: await raster(browser, languagesBody), rotate: 90 },
+      { jpeg: await raster(browser, languagesBody), rotate: 180 },
+      { jpeg: await raster(browser, languagesBody), rotate: 270 },
+      { jpeg: await raster(browser, statementBody, { turn: 90 }), ...sideways(90) },
+      { jpeg: await raster(browser, statementBody, { turn: 180 }), ...sideways(180) },
+      { jpeg: await raster(browser, statementBody, { turn: 270 }), ...sideways(270) },
+      { jpeg: await raster(browser, sparseBody, { turn: 90 }), ...sideways(90) },
+    ]),
+  );
+  await write('scanned-small-print.pdf', async () =>
+    scannedDocument([
+      {
+        jpeg: await raster(browser, smallPrintBody, { width: A4_PIXELS[0], height: A4_PIXELS[1] }),
+        pixels: A4_PIXELS,
+        points: A4_POINTS,
       },
     ]),
   );
