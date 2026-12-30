@@ -554,9 +554,8 @@ mod tests {
         assert!(require_main_reader_label("main").is_ok());
         // Every command that converts, exports or reads Markdown checks for the main reader.
         let source = include_str!("commands.rs");
-        let production = source.split("#[cfg(test)]").next().unwrap();
         let mut checked = 0;
-        for command in production.split("#[command]").skip(1) {
+        for command in source.split(concat!("#[com", "mand]")).skip(1) {
             let name = command
                 .split("fn ")
                 .nth(1)
@@ -574,7 +573,10 @@ mod tests {
             }
             if is_store_totals {
                 assert!(body.contains("require_settings_window"), "{name}");
-                assert!(!body.contains("markdown_rendition"), "{name} reads no Markdown");
+                assert!(
+                    !body.contains("markdown_rendition"),
+                    "{name} reads no Markdown"
+                );
             }
         }
         assert!(checked >= 4, "found {checked} Markdown commands");
