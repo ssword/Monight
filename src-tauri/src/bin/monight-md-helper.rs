@@ -141,6 +141,10 @@ fn convert(request: &Request, pdf: &[u8]) {
     let mut recognizer = ocr::Recognizer::default();
     for page in result.pages {
         let number = page.page + 1;
+        #[cfg(debug_assertions)]
+        if let Some(hook) = &request.test_hook {
+            test_hooks::at_page(hook, number);
+        }
         let recognize = match request.mode {
             Mode::TextLayer | Mode::Inspect => false,
             Mode::Auto => page.needs_ocr,
@@ -344,18 +348,21 @@ mod ocr {
         affordable.clamp(MINIMUM_DPI, RENDER_DPI)
     }
 
-    /// Mean confidence below which a page is worth checking, from the quality trial (#203):
-    /// every upright page with text scored 0.910 or more and every unusable page 0.711 or less.
-    const CUTOFF: f32 = 0.9;
+    use super::protocol::LOW_CONFIDENCE as CUTOFF;
     /// Another orientation replaces the first reading only when it reads at least this many times
     /// as much confident text.
     const ORIENTATION_GAIN: f32 = 1.25;
-    /// A page whose typical line is shorter than this (in points) is read again at a higher resolution.
-    const SMALL_PRINT_POINTS: f32 = 9.0;
+    /// A page whose typical line is shorter than this (in points) and that was read with less
+    /// than `SMALL_PRINT_SURE` confidence is read again at a higher resolution. Ordinary print
+    /// (a line of 14 to 17 points) and print the engine reads surely are never read twice.
+    /// Measured on A4 pages at 144 dpi: 3.6 pt print scored 0.913 and lost its first line;
+    /// 4.3 pt and larger scored 0.965 or more and lost nothing.
+    const SMALL_PRINT_POINTS: f32 = 11.0;
+    const SMALL_PRINT_SURE: f32 = 0.95;
     /// The higher resolution replaces the first reading only when it reads this many times as much.
     const CLOSER_LOOK_GAIN: f32 = 1.03;
     /// Pixels for the second, closer reading of a page.
-    const CLOSER_PIXEL_BUDGET: u64 = 4_000_000;
+    const CLOSER_PIXEL_BUDGET: u64 = 3_000_000;
 
     fn closer_budget() -> u64 {
         #[cfg(debug_assertions)]
@@ -551,7 +558,10 @@ mod ocr {
         }
 
         fn wants_a_closer_look(&self) -> bool {
-            self.has_text() && (self.is_doubtful() || self.line_height < SMALL_PRINT_POINTS)
+            self.has_text()
+                && (self.is_doubtful()
+                    || (self.line_height < SMALL_PRINT_POINTS
+                        && self.confidence.is_some_and(|c| c < SMALL_PRINT_SURE)))
         }
 
         fn into_page(self, page: u32) -> RenditionPage {
@@ -647,7 +657,7 @@ mod ocr {
             confidence,
             weight,
             line_height,
-            sideways: characters > 0 && vertical * 10 > characters * 6,
+            sideways: confidence.is_some() && characters > 0 && vertical * 10 > characters * 6,
         })
     }
 
@@ -785,7 +795,25 @@ mod sandbox {
 /// none of this code, so a shipped helper cannot be told to misbehave.
 #[cfg(debug_assertions)]
 mod test_hooks {
-    pub fn run(hook: &str) {
+    /// Several hooks may be given, separated by commas.
+    pub fn run(hooks: &str) {
+        for hook in hooks.split(',') {
+            one(hook);
+        }
+    }
+
+    /// `abortAtPage=N` stops the helper as it reaches page N; `abortAtPage=all`, at its first page.
+    pub fn at_page(hooks: &str, page: u32) {
+        for hook in hooks.split(',') {
+            if let Some(wanted) = hook.strip_prefix("abortAtPage=") {
+                if wanted == "all" || wanted == page.to_string() {
+                    std::process::abort();
+                }
+            }
+        }
+    }
+
+    fn one(hook: &str) {
         match hook {
             "abort" => std::process::abort(),
             budget if budget.starts_with("closer=") => super::ocr::CLOSER_OVERRIDE.store(

@@ -184,6 +184,12 @@ const structureBody = `
 const shapesBody = `<div style="position:absolute;left:120px;top:140px;width:420px;height:420px;border-radius:210px;background:#4a6a8a"></div>
   <div style="position:absolute;left:320px;top:700px;width:450px;height:260px;background:#a67c52"></div>`;
 
+const smudgedBody = `<style>#content { filter: blur(2.8px) contrast(0.45); } #content p { font-size: 17px; line-height: 24px; color: #777; }</style>
+  <p>Harbour Account Statement, smudged copy.</p>
+  <p>Rope delivery 1,250.00 Lamp oil 84.15 Pier repairs 19,275.36</p>
+  <p>Harbour fees 640.00 Paint and brushes 312.80 Net mending 2,408.90</p>
+  <p>Payment is due within thirty days of the statement date.</p>`;
+
 const sparseBody = `<p>Pier 4 closed.</p>`;
 
 // An A4 sheet scanned at 200 dpi, covered in print of about 6.5 pt: 18 px at that resolution.
@@ -192,14 +198,20 @@ const A4_POINTS = [595.28, 841.89];
 const smallPrintLines = [
   ['Terms of carriage for goods landed at the harbour warehouse.', '货物入库条款及仓储费用说明。'],
   ['Storage is charged per day after the third day of arrival.', '到货三日后按日计收仓储费。'],
-  ['Perishable cargo must be collected within twenty four hours.', '易腐货物须在二十四小时内提取。'],
-  ['The harbour office is open from eight until five on weekdays.', '港务办公室工作日八点至五点开放。'],
+  [
+    'Perishable cargo must be collected within twenty four hours.',
+    '易腐货物须在二十四小时内提取。',
+  ],
+  [
+    'The harbour office is open from eight until five on weekdays.',
+    '港务办公室工作日八点至五点开放。',
+  ],
   ['Claims for damage must be made in writing before removal.', '货物损坏须在提货前书面提出索赔。'],
   ['Lamp oil and paint are stored apart from rope and canvas.', '灯油和油漆与绳索帆布分开存放。'],
   ['Ferry timetables are posted at pier four every Monday.', '渡轮时刻表每周一张贴于四号码头。'],
   ['A receipt is issued for every payment taken at the counter.', '柜台收款均出具收据。'],
 ];
-const smallPrintBody = `<style>#content p, #content div.line { font-size: 18px; line-height: 26px; }</style>${[
+const smallPrintBody = `<style>#content p, #content div.line { font-size: 10px; line-height: 16px; }</style>${[
   ...smallPrintLines,
   ...smallPrintLines,
   ...smallPrintLines,
@@ -264,9 +276,7 @@ try {
   const sideways = (turn) => ({
     pixels: turn === 90 || turn === 270 ? [HEIGHT, WIDTH] : [WIDTH, HEIGHT],
     points:
-      turn === 90 || turn === 270
-        ? [POINTS_HEIGHT, POINTS_WIDTH]
-        : [POINTS_WIDTH, POINTS_HEIGHT],
+      turn === 90 || turn === 270 ? [POINTS_HEIGHT, POINTS_WIDTH] : [POINTS_WIDTH, POINTS_HEIGHT],
   });
   await write('scanned-orientations.pdf', async () =>
     scannedDocument([
@@ -277,6 +287,14 @@ try {
       { jpeg: await raster(browser, statementBody, { turn: 180 }), ...sideways(180) },
       { jpeg: await raster(browser, statementBody, { turn: 270 }), ...sideways(270) },
       { jpeg: await raster(browser, sparseBody, { turn: 90 }), ...sideways(90) },
+    ]),
+  );
+  // A smudged, noisy scan: it reads, but not surely enough to trust. Page 2 is clean and page 3 is blank.
+  await write('scanned-doubtful.pdf', async () =>
+    scannedDocument([
+      { jpeg: await raster(browser, smudgedBody) },
+      { jpeg: await raster(browser, statementBody) },
+      { blank: true },
     ]),
   );
   await write('scanned-small-print.pdf', async () =>

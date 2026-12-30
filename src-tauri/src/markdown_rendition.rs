@@ -7,7 +7,8 @@
 //! page ranges join this module in later tickets and use the same entry points.
 
 use crate::markdown_protocol::{
-    wipe, Event, Limits, Mode, OcrIdentity, PageStatus, Refusal, Request, PROTOCOL_VERSION,
+    wipe, Event, Limits, Mode, OcrIdentity, PageStatus, Refusal, Request, LOW_CONFIDENCE,
+    PROTOCOL_VERSION,
 };
 pub use crate::markdown_protocol::{PageSource, Password, RenditionPage};
 use serde::Serialize;
@@ -137,6 +138,9 @@ impl CancelToken {
     }
 }
 
+/// Helper runs that stop on a page and are started again for the pages after it.
+const MAX_CRASHES: u32 = 3;
+
 /// Cancellation, page progress and the PDF's password for one conversion.
 pub struct Control<'a> {
     token: CancelToken,
@@ -206,6 +210,17 @@ impl Rendition {
         out
     }
 
+    /// Recognized pages whose text may hold errors: read, but below the confidence cutoff.
+    /// A blank page or a picture has no confidence and is not listed.
+    pub fn low_confidence_pages(&self) -> Vec<u32> {
+        self.pages
+            .iter()
+            .filter(|p| p.status == PageStatus::Converted)
+            .filter(|p| p.confidence.is_some_and(|c| c < LOW_CONFIDENCE))
+            .map(|p| p.page)
+            .collect()
+    }
+
     pub fn not_converted_pages(&self) -> Vec<u32> {
         self.pages
             .iter()
@@ -222,6 +237,8 @@ pub struct ExportOutcome {
     pub password_protected: bool,
     pub page_count: u32,
     pub not_converted: Vec<u32>,
+    /// Pages the file includes whose recognized text is below the confidence cutoff.
+    pub low_confidence: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -388,9 +405,12 @@ impl Converter {
             password_protected: rendition.password_protected,
             page_count: rendition.pages.len() as u32,
             not_converted: rendition.not_converted_pages(),
+            low_confidence: rendition.low_confidence_pages(),
         })
     }
 
+    /// Runs the helper, and runs it again for the pages after one that made it stop. A page
+    /// that crashes the engine or exceeds a limit comes back failed; the others still convert.
     fn run(
         &self,
         pdf: &[u8],
@@ -400,6 +420,75 @@ impl Converter {
         test_hook: Option<&str>,
         control: &Control<'_>,
     ) -> Result<Rendition, ConvertError> {
+        let mut earlier: Vec<RenditionPage> = Vec::new();
+        let mut pending: Option<Vec<u32>> = pages.map(<[u32]>::to_vec);
+        let mut crashes = 0;
+        loop {
+            let (collected, verdict) = self.run_once(
+                pdf,
+                mode,
+                pending.as_deref(),
+                limits,
+                test_hook,
+                earlier.len() as u32,
+                control,
+            )?;
+            let crashed = match &verdict {
+                Some(ConvertError::Crashed) => true,
+                Some(_) => false,
+                None => !collected.done && collected.refused.is_none(),
+            };
+            if !crashed {
+                if let Some(error) = verdict {
+                    return Err(error);
+                }
+                let mut collected = collected.complete()?;
+                earlier.append(&mut collected.pages);
+                return Ok(collected.into_rendition(earlier));
+            }
+            // The page the helper was working on is the first one it did not report. A first run
+            // that reported none stopped before any page, so the PDF itself is the problem.
+            let (Some(page_count), mut collected) = (collected.page_count, collected) else {
+                return Err(ConvertError::Crashed);
+            };
+            crashes += 1;
+            if crashes > MAX_CRASHES || (crashes == 1 && collected.pages.is_empty()) {
+                return Err(ConvertError::Crashed);
+            }
+            let order: Vec<u32> = pending
+                .clone()
+                .unwrap_or_else(|| (1..=page_count).collect());
+            let reported = collected.pages.len();
+            let Some(&culprit) = order.get(reported) else {
+                return Err(ConvertError::Crashed);
+            };
+            earlier.append(&mut collected.pages);
+            earlier.push(RenditionPage {
+                page: culprit,
+                status: PageStatus::Failed,
+                markdown: String::new(),
+                source: None,
+                confidence: None,
+            });
+            let rest = order[reported + 1..].to_vec();
+            if rest.is_empty() {
+                return Ok(collected.into_rendition(earlier));
+            }
+            pending = Some(rest);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_once(
+        &self,
+        pdf: &[u8],
+        mode: Mode,
+        pages: Option<&[u32]>,
+        limits: Limits,
+        test_hook: Option<&str>,
+        already_done: u32,
+        control: &Control<'_>,
+    ) -> Result<(Collected, Option<ConvertError>), ConvertError> {
         if control.token.is_cancelled() {
             return Err(ConvertError::Cancelled);
         }
@@ -458,11 +547,11 @@ impl Converter {
                 "memory limits could not be applied".into(),
             ));
         }
-        let outcome = self.exchange(&mut child, pdf, &request, &limits, control);
+        let outcome = self.exchange(&mut child, pdf, &request, &limits, already_done, control);
         let _ = child.kill();
-        let status = child.wait().ok();
+        let _ = child.wait();
         drop(guard);
-        outcome.and_then(|collected| collected.finish(status))
+        Ok(outcome)
     }
 
     fn exchange(
@@ -471,18 +560,24 @@ impl Converter {
         pdf: &[u8],
         request: &Request,
         limits: &Limits,
+        already_done: u32,
         control: &Control<'_>,
-    ) -> Result<Collected, ConvertError> {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| ConvertError::Unavailable("no input pipe".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ConvertError::Unavailable("no output pipe".into()))?;
-        let mut header =
-            serde_json::to_string(request).map_err(|e| ConvertError::Unavailable(e.to_string()))?;
+    ) -> (Collected, Option<ConvertError>) {
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return (
+                Collected::default(),
+                Some(ConvertError::Unavailable("no pipe to the converter".into())),
+            );
+        };
+        let mut header = match serde_json::to_string(request) {
+            Ok(header) => header,
+            Err(e) => {
+                return (
+                    Collected::default(),
+                    Some(ConvertError::Unavailable(e.to_string())),
+                )
+            }
+        };
         let started = Instant::now();
         let mut deadline = started + Duration::from_secs(limits.wall_seconds);
         let (events, incoming) = mpsc::channel::<Event>();
@@ -531,7 +626,7 @@ impl Converter {
                         collected.accept(event);
                         if is_page {
                             if let Some(progress) = &control.progress {
-                                progress(collected.pages.len() as u32);
+                                progress(already_done + collected.pages.len() as u32);
                             }
                         }
                     }
@@ -551,10 +646,7 @@ impl Converter {
             }
             let _ = child.kill();
         });
-        match verdict {
-            Some(error) => Err(error),
-            None => Ok(collected),
-        }
+        (collected, verdict)
     }
 }
 
@@ -592,7 +684,8 @@ impl Collected {
         }
     }
 
-    fn finish(self, _status: Option<std::process::ExitStatus>) -> Result<Rendition, ConvertError> {
+    /// The helper's refusal as an error, or the collected pages when it reported `Done`.
+    fn complete(self) -> Result<Collected, ConvertError> {
         if let Some((reason, detail)) = self.refused {
             return Err(match reason {
                 Refusal::CopyProhibited => ConvertError::CopyProhibited,
@@ -604,17 +697,22 @@ impl Collected {
                 ),
             });
         }
-        match (self.done, self.page_count) {
-            // Without the final marker the helper died mid-run, whatever pages arrived.
-            (true, Some(page_count)) => Ok(Rendition {
-                page_count,
-                converter: self.converter,
-                ocr: self.ocr,
-                password_protected: self.password_protected,
-                encrypted: self.encrypted,
-                pages: self.pages,
-            }),
-            _ => Err(ConvertError::Crashed),
+        // Without the final marker the helper died mid-run, whatever pages arrived.
+        if self.done && self.page_count.is_some() {
+            Ok(self)
+        } else {
+            Err(ConvertError::Crashed)
+        }
+    }
+
+    fn into_rendition(self, pages: Vec<RenditionPage>) -> Rendition {
+        Rendition {
+            page_count: self.page_count.unwrap_or_default(),
+            converter: self.converter,
+            ocr: self.ocr,
+            password_protected: self.password_protected,
+            encrypted: self.encrypted,
+            pages,
         }
     }
 }
