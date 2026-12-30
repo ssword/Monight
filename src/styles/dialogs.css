@@ -74,7 +74,8 @@
   background: transparent;
 }
 
-.dialog-primary {
+/* As specific as the button colour above, so the dark ink wins on the warm fill. */
+.dialog-actions .dialog-primary {
   color: var(--text-on-accent, #0c182c);
   background: var(--accent-color, #ffd48c);
   border-color: var(--accent-color, #ffd48c) !important;
