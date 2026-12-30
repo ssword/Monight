@@ -31,6 +31,8 @@ export interface MarkdownRenditionOptions {
 }
 
 export interface MarkdownExportOptions extends MarkdownRenditionOptions {
+  /** The Document's password, when it needs one. Sent to native code; never kept. */
+  readonly password?: string;
   /** Aborting stops the conversion and leaves no file; a cancelled export rejects with code 'cancelled'. */
   readonly signal?: AbortSignal;
   /**
@@ -47,14 +49,26 @@ export interface MarkdownExportDestination {
 }
 
 export interface MarkdownExportOutcome {
+  /**
+   * The Document needed a password to open. Nothing derived from such a Document may be
+   * stored (ADR 0007): the page store skips it, and each export converts it again.
+   */
+  readonly passwordProtected: boolean;
   readonly pageCount: number;
   /** Pages the file marks as not converted. */
   readonly notConverted: readonly number[];
 }
 
+/** What opening a Document for export showed, before any page was converted. */
+export interface MarkdownSourceCheck {
+  readonly pageCount: number;
+  readonly passwordProtected: boolean;
+}
+
 export type MarkdownConversionErrorCode =
   | 'copyProhibited'
   | 'passwordRequired'
+  | 'incorrectPassword'
   | 'unreadable'
   | 'crashed'
   | 'timedOut'
@@ -76,6 +90,15 @@ export class MarkdownConversionError extends Error {
 /** The native converter, as the reader sees it. Every call names the saved file by its source token. */
 export interface MarkdownConverter {
   rendition(sourceToken: string, options?: MarkdownRenditionOptions): Promise<MarkdownRendition>;
+  /**
+   * Opens the saved file just far enough to say whether it can be exported. Rejects with
+   * 'passwordRequired' or 'incorrectPassword' when a password is needed, or 'copyProhibited'
+   * when the Document may not be copied once opened.
+   */
+  checkSource(
+    sourceToken: string,
+    options?: { readonly password?: string },
+  ): Promise<MarkdownSourceCheck>;
   /** Asks where to save; null when the reader cancels. */
   chooseDestination(fileName: string): Promise<MarkdownExportDestination | null>;
   releaseDestination(token: string): Promise<void>;

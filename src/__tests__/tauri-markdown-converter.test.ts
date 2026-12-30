@@ -110,4 +110,28 @@ describe('Tauri Markdown converter', () => {
       expect(ids[0]).not.toBe(ids[1]);
     });
   });
+
+  it('sends the password in the body of the native call, only when there is one', async () => {
+    const invokeCommand = vi.fn(async () => ({ pageCount: 1, passwordProtected: true }));
+    const converter = createTauriMarkdownConverter(invokeCommand as never);
+    await converter.checkSource('token', { password: 'pw' });
+    await converter.checkSource('token');
+    expect(invokeCommand).toHaveBeenNthCalledWith(1, 'check_markdown_source', {
+      sourceToken: 'token',
+      password: 'pw',
+    });
+    expect(invokeCommand).toHaveBeenNthCalledWith(2, 'check_markdown_source', {
+      sourceToken: 'token',
+      password: null,
+    });
+  });
+
+  it('tells a wrong password from a missing one', async () => {
+    const converter = createTauriMarkdownConverter(async () => {
+      throw { code: 'incorrectPassword', message: 'That password was incorrect.' };
+    });
+    await expect(converter.checkSource('token', { password: 'x' })).rejects.toMatchObject({
+      code: 'incorrectPassword',
+    });
+  });
 });

@@ -21,7 +21,7 @@ function setup({
   const coordinator = createRenditionCoordinator();
   const exportCalls: ExportCall[] = [];
   const notices: [string, string][] = [];
-  const requestRange = vi.fn(async (_request: { pageCount: number; signal: AbortSignal }) => range);
+  const requestRange = vi.fn(async (_request: { passwordProtected: false, pageCount: number; signal: AbortSignal }) => range);
   const flow = createMarkdownExportFlow({
     coordinator,
     activeDocument: () => ({ filePath: '/docs/report.pdf', title: 'report.pdf', pageCount: 12 }),
@@ -37,6 +37,7 @@ function setup({
         }),
     }),
     requestRange: requestRange as never,
+    requestPassword: async () => null,
     notify: (message, kind) => notices.push([message, kind]),
   });
   return { coordinator, flow, exportCalls, notices, requestRange };
@@ -52,7 +53,7 @@ describe('Export as Markdown flow', () => {
     expect(requestRange).toHaveBeenCalledWith(expect.objectContaining({ pageCount: 12 }));
     expect(exportCalls[0]?.options.fileName).toBe('report.md');
     expect(exportCalls[0]?.options.pages).toBeUndefined();
-    exportCalls[0]?.resolve({ pageCount: 12, notConverted: [] });
+    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 12, notConverted: [] });
     await running;
     expect(notices).toEqual([['Exported 12 pages as Markdown.', 'info']]);
   });
@@ -64,7 +65,7 @@ describe('Export as Markdown flow', () => {
     const running = flow.start();
     await settle();
     expect(exportCalls[0]?.options.pages).toEqual([3, 4, 5]);
-    exportCalls[0]?.resolve({ pageCount: 3, notConverted: [4] });
+    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 3, notConverted: [4] });
     await running;
     expect(notices[0]?.[0]).toBe(
       'Exported 3 pages as Markdown. 1 page could not be converted (page 4).',
@@ -109,7 +110,7 @@ describe('Export as Markdown flow', () => {
       ['An export is already running. Wait for it or cancel it first.', 'info'],
     ]);
     expect(exportCalls).toHaveLength(1);
-    exportCalls[0]?.resolve({ pageCount: 12, notConverted: [] });
+    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 12, notConverted: [] });
     await first;
   });
 
@@ -142,6 +143,7 @@ describe('Export as Markdown flow', () => {
       coordinator,
       activeDocument: () => ({ filePath: '/a.pdf', title: 'a.pdf', pageCount: 3 }),
       query: () => ({ exportMarkdown: vi.fn() }),
+      requestPassword: async () => null,
       requestRange: (request) =>
         new Promise((resolve) => {
           seen = request.signal;
@@ -154,6 +156,34 @@ describe('Export as Markdown flow', () => {
     await coordinator.cancelAll();
     await running;
     expect(seen?.aborted).toBe(true);
+  });
+
+  it('hands the password prompt the document name and the signal, so quitting closes it', async () => {
+    const coordinator = createRenditionCoordinator();
+    const prompts: { fileName: string; reason: string; signal: AbortSignal }[] = [];
+    const flow = createMarkdownExportFlow({
+      coordinator,
+      activeDocument: () => ({ filePath: '/a.pdf', title: 'a.pdf', pageCount: 3 }),
+      query: () => ({
+        exportMarkdown: async (options) => {
+          await options.requestPassword?.('incorrect');
+          return null;
+        },
+      }),
+      requestPassword: (request) =>
+        new Promise((resolve) => {
+          prompts.push(request);
+          request.signal.addEventListener('abort', () => resolve(null));
+        }),
+      requestRange: async () => ({ ok: true, pages: null, count: 3 }),
+      notify: () => undefined,
+    });
+    const running = flow.start();
+    await settle();
+    expect(prompts).toMatchObject([{ fileName: 'a.pdf', reason: 'incorrect' }]);
+    await coordinator.cancelAll();
+    await running;
+    expect(prompts[0]?.signal.aborted).toBe(true);
   });
 
   it('explains a conversion failure instead of staying silent', async () => {
@@ -173,7 +203,7 @@ describe('Export as Markdown flow', () => {
     await settle();
     const cancelling = coordinator.cancel();
     // The native side had already published the file, so the call resolves normally.
-    exportCalls[0]?.resolve({ pageCount: 12, notConverted: [] });
+    exportCalls[0]?.resolve({ passwordProtected: false, pageCount: 12, notConverted: [] });
     await Promise.all([running, cancelling]);
     expect(notices[notices.length - 1]).toEqual(['Exported 12 pages as Markdown.', 'info']);
   });
