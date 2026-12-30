@@ -5,6 +5,7 @@ const names = [
   'Maximize on Open',
   'Remember Last Filter',
   'Restore Previous Session',
+  'Convert Documents automatically',
   'Continuous Scroll by Default',
 ];
 
@@ -30,7 +31,7 @@ try {
       `${name} should expose its updated checked state`,
     );
   }
-  console.log('All four General Settings checkboxes expose their names and checked state.');
+  console.log('All five General Settings checkboxes expose their names and checked state.');
 } finally {
   await browser.close();
 }

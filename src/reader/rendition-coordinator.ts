@@ -1,9 +1,10 @@
 /**
  * Rendition coordinator (ADR 0007): decides what Markdown Rendition work runs. It owns the
  * one running job, its progress and its cancellation, and knows nothing about exporting: an
- * export, OCR or "convert all pages" is a job it is handed. Automatic work and priorities
- * join here later; today there is one slot and a job in it can be stopped.
+ * export, OCR or "convert all pages" is a job it is handed. There is one slot for the
+ * reader's jobs, and below them automatic work (`automatic`), which gives way to any of them.
  */
+import { type AutomaticConversion, createAutomaticConversion } from './automatic-conversion';
 
 export interface RenditionJobContext {
   /** Aborts when the job is cancelled; pass it to the converter. */
@@ -47,6 +48,8 @@ export type RenditionStart<T> =
   | { readonly accepted: false; readonly reason: 'busy'; readonly activity: RenditionActivity };
 
 export interface RenditionCoordinator {
+  /** Converting the Document being read without being asked. */
+  readonly automatic: AutomaticConversion;
   /** Starts the job unless one is running. */
   start<T>(job: RenditionJob<T>): RenditionStart<T>;
   activity(): RenditionActivity;
@@ -67,6 +70,7 @@ export function createRenditionCoordinator(): RenditionCoordinator {
   let current: { state: Running; controller: AbortController; settled: Promise<void> } | null =
     null;
   const listeners = new Set<(activity: RenditionActivity) => void>();
+  const automatic = createAutomaticConversion();
 
   const activity = (): RenditionActivity => (current ? { ...current.state } : { status: 'idle' });
   const publish = (): void => {
@@ -90,6 +94,7 @@ export function createRenditionCoordinator(): RenditionCoordinator {
   };
 
   return {
+    automatic,
     start<T>(job: RenditionJob<T>): RenditionStart<T> {
       if (current) return { accepted: false, reason: 'busy', activity: activity() };
       const controller = new AbortController();
@@ -107,6 +112,7 @@ export function createRenditionCoordinator(): RenditionCoordinator {
         settled: Promise.resolve(),
       };
       current = entry;
+      automatic.readerJobStarted();
       const context: RenditionJobContext = {
         signal: controller.signal,
         begin: (total) => update(entry, { total: Math.max(0, Math.floor(total)), done: 0 }),
@@ -126,6 +132,7 @@ export function createRenditionCoordinator(): RenditionCoordinator {
       })();
       entry.settled = result.then(() => {
         if (current === entry) current = null;
+        automatic.readerJobEnded(job.documentPath);
         publish();
       });
       publish();
@@ -144,9 +151,12 @@ export function createRenditionCoordinator(): RenditionCoordinator {
       if (current?.state.documentPath === documentPath) await cancel();
     },
     documentsChanged(openDocumentPaths) {
+      automatic.documentsChanged(openDocumentPaths);
       const job = current;
       if (job && !openDocumentPaths.includes(job.state.documentPath)) void cancel();
     },
-    cancelAll: cancel,
+    async cancelAll() {
+      await Promise.all([automatic.stop(), cancel()]);
+    },
   };
 }

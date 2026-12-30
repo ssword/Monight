@@ -62,6 +62,10 @@ async function loadSettings(): Promise<void> {
   if (restorePreviousSession)
     restorePreviousSession.checked = currentSettings.general.restorePreviousSession;
 
+  const convertAutomatically = document.getElementById('convertAutomatically') as HTMLInputElement;
+  if (convertAutomatically)
+    convertAutomatically.checked = currentSettings.general.convertAutomatically;
+
   const defaultContinuousScroll = document.getElementById(
     'defaultContinuousScroll',
   ) as HTMLInputElement;
@@ -133,6 +137,13 @@ function setupSettingListeners(): void {
   ) as HTMLInputElement;
   restorePreviousSession?.addEventListener('change', async () => {
     currentSettings.general.restorePreviousSession = restorePreviousSession.checked;
+    await settingsManager.set('general', currentSettings.general);
+    await notifyMainSettingsChanged();
+  });
+
+  const convertAutomatically = document.getElementById('convertAutomatically') as HTMLInputElement;
+  convertAutomatically?.addEventListener('change', async () => {
+    currentSettings.general.convertAutomatically = convertAutomatically.checked;
     await settingsManager.set('general', currentSettings.general);
     await notifyMainSettingsChanged();
   });

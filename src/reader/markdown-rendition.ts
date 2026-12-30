@@ -3,6 +3,7 @@
  * saved file by the native converter. These are the types a Document Query returns and the
  * seam tests replace with a fake converter.
  */
+import type { AutomaticRequest } from './automatic-conversion';
 
 export type MarkdownPageStatus = 'converted' | 'notConverted' | 'failed';
 export type MarkdownPageSource = 'textLayer' | 'recognizedText';
@@ -126,6 +127,11 @@ export interface MarkdownConverter {
   missingPages(sourceToken: string): Promise<MarkdownMissingPages>;
   /** Whether the Document remembers that every page is to be recognized. */
   recognizeAll(sourceToken: string): Promise<boolean>;
+  /**
+   * Converts and stores what is missing of the first pages, unasked. Pages and Documents that
+   * failed before are left alone. Rejects for a protected Document, and when stopped.
+   */
+  convertAutomatically(sourceToken: string, request: AutomaticRequest): Promise<void>;
   /** Converts and stores the pages not stored yet, among `pages` or all of them. */
   convertPages(
     sourceToken: string,

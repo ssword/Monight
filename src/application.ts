@@ -249,6 +249,7 @@ const readerMenu = createReaderMenu({
 });
 const syncReaderMenu = (): void => {
   conversionStatus.update();
+  offerAutomaticConversion();
   void readerMenu.sync();
 };
 
@@ -459,6 +460,24 @@ const conversionStatus = createMarkdownConversionStatus({
   onChange: () => syncReaderMenu(),
 });
 
+/** Tells the Rendition coordinator which Document is being read; it decides what to do. */
+const offerAutomaticConversion = (): void => {
+  const filePath = readerActions?.snapshot().activeDocumentPath;
+  const query = filePath ? readerActions?.query(filePath) : null;
+  const version = query?.savedVersion();
+  renditions.automatic.setActiveDocument(
+    filePath && query && version
+      ? {
+          documentPath: filePath,
+          version,
+          convert: (request) => query.convertMarkdownAutomatically(request),
+        }
+      : null,
+  );
+};
+// Its pages may be stored now.
+renditions.automatic.onRunEnded((filePath) => conversionStatus.invalidate(filePath));
+
 const dispatchReaderAction = async (action: ReaderAction): Promise<void> => {
   const outcome = await dispatchReaderActionOutcome(action);
   if (outcome?.status === 'failure') {
@@ -609,6 +628,8 @@ const restoreStartupReadingSession = async (
       await applyWindowAfterOpen();
       await presentSurface('reader');
       await getCurrentWebviewWindow().setFocus();
+      // A restored Document is already in the session, so opening it may announce nothing.
+      syncReaderMenu();
     },
     pruneDocument: async (filePath) => {
       const outcome = await readerActions?.dispatch({ type: 'removeDocument', filePath });
@@ -617,6 +638,7 @@ const restoreStartupReadingSession = async (
     reportFailure: (message) => showToast(message, 'error'),
   });
   reportDocumentIntakeOutcomes(result.explicitRequestResult);
+  syncReaderMenu();
   const documentCount = readerActions?.snapshot().documents.length ?? 0;
   const hasDocument = documentCount > 0;
   showTabBar(documentCount);
@@ -808,6 +830,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     settingsManager = new SettingsManager();
     const settings = await settingsManager.load();
     currentSettings = settings;
+    renditions.automatic.setEnabled(settings.general.convertAutomatically);
     recentDocumentAuthority = await loadRecentDocuments(
       modules.createRecentDocumentStorage(settingsManager),
       {
@@ -1227,6 +1250,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
           updated.keybinds.Settings.binds = ['Cmd+,'];
         }
         currentSettings = updated;
+        renditions.automatic.setEnabled(updated.general.convertAutomatically);
         documentWorkspace?.setAnnotationDisplayName(updated.general.annotationDisplayName);
         if (!updated.general.rememberLastFilter && lastFilterSaveTimer !== null) {
           clearTimeout(lastFilterSaveTimer);
@@ -1241,7 +1265,10 @@ export async function initializeApplication(modules: ApplicationModules): Promis
           };
         }
       },
-      storedTextCleared: () => conversionStatus.storedTextCleared(),
+      storedTextCleared: () => {
+        renditions.automatic.storedTextCleared();
+        conversionStatus.storedTextCleared();
+      },
       clearReadingHistory: async () => {
         if (!settingsManager || !acceptsReaderWork()) return;
         await settingsManager.clearPersistedReadingSession();

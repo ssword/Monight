@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// The converter the helper reports, unless a test hook renames it. The app needs it too, to
+/// remember a PDF that stopped the converter before it could report anything. Names the
+/// version pinned in Cargo.toml; a test keeps the two in step. The number after it is raised
+/// when Monight changes what a Text Layer page's result is, so stored pages are converted again.
+pub const CONVERTER: &str = "pdf-inspector 1.27.2 (Monight 2)";
+
 /// Mean confidence below which a recognized page is worth checking by the reader. From the
 /// OCR quality trial (#203): every upright page with text scored 0.910 or more, and every
 /// unusable one 0.711 or less.

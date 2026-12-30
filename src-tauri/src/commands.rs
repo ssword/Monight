@@ -594,6 +594,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_reaches_a_conversion_whether_it_has_registered_yet_or_not() {
+        let exports = MarkdownExports::default();
+        exports.pause("export-1");
+        assert!(exports.begin("export-1").token.stops_after_page());
+
+        let running = exports.begin("export-2");
+        exports.pause("export-2");
+        assert!(running.token.stops_after_page());
+        assert!(!running.token.is_cancelled());
+        drop(running);
+        exports.pause("export-2");
+        assert!(exports.lock().early.is_empty());
+    }
+
+    #[test]
     fn a_cancel_that_arrives_after_the_export_ended_leaves_no_entry_and_quitting_does_not_wait() {
         let exports = MarkdownExports::default();
         drop(exports.begin("export-1"));
@@ -1239,11 +1254,16 @@ pub async fn markdown_rendition(
     let source = writer
         .source(&source_token)
         .map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
+    let cache = window
+        .state::<crate::markdown_rendition::FingerprintCache>()
+        .inner()
+        .clone();
     let store = markdown_store(window.app_handle())
         .map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::markdown_rendition::Converter::beside_executable()?
             .storing_in(store)
+            .sharing(cache)
             .convert(
                 &source.bytes,
                 pages.as_deref(),
@@ -1320,6 +1340,10 @@ pub async fn markdown_missing_pages(
     let source = writer
         .source(&source_token)
         .map_err(ConvertError::Unavailable)?;
+    let cache = window
+        .state::<crate::markdown_rendition::FingerprintCache>()
+        .inner()
+        .clone();
     let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1329,6 +1353,7 @@ pub async fn markdown_missing_pages(
         let running = exports.begin(&format!("check-{id}"));
         let missing = crate::markdown_rendition::Converter::beside_executable()?
             .storing_in(store)
+            .sharing(cache)
             .missing_pages(&source.bytes, None, &Control::new(running.token.clone()))?;
         Ok(MarkdownMissingPages {
             page_count: missing.page_count,
@@ -1354,6 +1379,10 @@ pub async fn markdown_recognize_all(
     let source = writer
         .source(&source_token)
         .map_err(ConvertError::Unavailable)?;
+    let cache = window
+        .state::<crate::markdown_rendition::FingerprintCache>()
+        .inner()
+        .clone();
     let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1363,6 +1392,7 @@ pub async fn markdown_recognize_all(
         let running = exports.begin(&format!("choice-{id}"));
         crate::markdown_rendition::Converter::beside_executable()?
             .storing_in(store)
+            .sharing(cache)
             .remembered_recognize_all(&source.bytes, &Control::new(running.token.clone()))
     })
     .await
@@ -1386,6 +1416,10 @@ pub async fn convert_markdown_pages(
     let source = writer
         .source(&source_token)
         .map_err(ConvertError::Unavailable)?;
+    let cache = window
+        .state::<crate::markdown_rendition::FingerprintCache>()
+        .inner()
+        .clone();
     let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1396,6 +1430,7 @@ pub async fn convert_markdown_pages(
         });
         crate::markdown_rendition::Converter::beside_executable()?
             .storing_in(store)
+            .sharing(cache)
             .store_pages(
                 &source.bytes,
                 pages.as_deref(),
@@ -1405,6 +1440,58 @@ pub async fn convert_markdown_pages(
     })
     .await
     .map_err(|e| ConvertError::Unavailable(e.to_string()))?
+}
+
+/// Converts and stores what is missing of the saved Document's first `first_pages` pages
+/// without the reader asking (ADR 0007), writing no file and returning no text. Pages and
+/// Documents that failed before are left alone. Stopped at once by `cancel_markdown_export`,
+/// or after the page in progress by `pause_markdown_conversion`.
+#[command]
+pub async fn convert_markdown_automatically(
+    window: tauri::WebviewWindow,
+    writer: State<'_, crate::pdf_save::PdfSave>,
+    source_token: String,
+    first_pages: u32,
+    export_id: String,
+) -> Result<(), crate::markdown_rendition::ConvertError> {
+    use crate::markdown_rendition::{Control, ConvertError};
+    require_main_reader(&window).map_err(ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(ConvertError::Unavailable)?;
+    let cache = window
+        .state::<crate::markdown_rendition::FingerprintCache>()
+        .inner()
+        .clone();
+    let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let exports = app.state::<MarkdownExports>();
+        let running = exports.begin(&export_id);
+        crate::markdown_rendition::Converter::beside_executable()?
+            .storing_in(store)
+            .sharing(cache)
+            .store_automatically(
+                &source.bytes,
+                first_pages,
+                &Control::new(running.token.clone()),
+            )
+            .map(|_| ())
+    })
+    .await
+    .map_err(|e| ConvertError::Unavailable(e.to_string()))?
+}
+
+/// Stops a conversion once the page it is recognizing is done and stored.
+#[command]
+pub fn pause_markdown_conversion(
+    window: tauri::WebviewWindow,
+    exports: State<'_, MarkdownExports>,
+    export_id: String,
+) -> Result<(), String> {
+    require_main_reader(&window)?;
+    exports.pause(&export_id);
+    Ok(())
 }
 
 /// Exports that are running, so the reader (or quitting) can stop them by id.
@@ -1478,6 +1565,21 @@ impl MarkdownExports {
         state.early.entry(id.to_string()).or_default().cancel()
     }
 
+    /// Stops a conversion once its page in progress is done. Like a cancel, it is kept for a
+    /// conversion that has not registered yet.
+    pub fn pause(&self, id: &str) {
+        let mut state = self.lock();
+        if let Some(token) = state.running.get(id) {
+            token.stop_after_page();
+        } else if !state.ended.iter().any(|ended| ended == id) {
+            state
+                .early
+                .entry(id.to_string())
+                .or_default()
+                .stop_after_page();
+        }
+    }
+
     /// Stops every export and waits (briefly) for them to clean up, so quitting leaves no
     /// helper and no partial file behind.
     pub fn cancel_all_and_wait(&self, timeout: std::time::Duration) {
@@ -1540,6 +1642,10 @@ pub async fn export_markdown(
     let destination = destinations
         .take(&destination_token)
         .map_err(ConvertError::Unavailable)?;
+    let cache = window
+        .state::<crate::markdown_rendition::FingerprintCache>()
+        .inner()
+        .clone();
     let store = markdown_store(window.app_handle()).map_err(ConvertError::Unavailable)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1553,6 +1659,7 @@ pub async fn export_markdown(
         }
         crate::markdown_rendition::Converter::beside_executable()?
             .storing_in(store)
+            .sharing(cache)
             .choosing_recognize_all(recognize_all)
             .export_controlled(
                 &source.bytes,

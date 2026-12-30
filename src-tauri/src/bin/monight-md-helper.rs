@@ -20,14 +20,9 @@ mod scanned_page;
 
 use protocol::{
     wipe, Event, Mode, OcrIdentity, PageFingerprint, PageSource, PageStatus, Refusal,
-    RenditionPage, Request, PROTOCOL_VERSION,
+    RenditionPage, Request, CONVERTER, PROTOCOL_VERSION,
 };
 use std::io::{BufRead, Read, Write};
-
-/// Pinned in Cargo.toml; a test keeps the two in step.
-/// The number after it is raised when Monight changes what a Text Layer page's result is, so
-/// stored pages are converted again.
-const CONVERTER: &str = "pdf-inspector 1.27.2 (Monight 2)";
 
 /// Extraction runs on a thread with an explicit stack: the Windows main thread has 1 MiB.
 const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
@@ -988,13 +983,16 @@ mod test_hooks {
     }
 
     /// `abortAtPage=N` stops the helper as it reaches page N; `abortAtPage=all`, at its first page.
-    /// Hooks are separated by semicolons.
+    /// `sleepAtPage=N` makes page N slow. Hooks are separated by semicolons.
     pub fn at_page(hooks: &str, page: u32) {
         for hook in hooks.split(';') {
             if let Some(wanted) = hook.strip_prefix("abortAtPage=") {
                 if wanted == "all" || wanted == page.to_string() {
                     std::process::abort();
                 }
+            }
+            if hook.strip_prefix("sleepAtPage=") == Some(page.to_string().as_str()) {
+                std::thread::sleep(std::time::Duration::from_secs(3));
             }
             if hook.strip_prefix("spinAtPage=") == Some(page.to_string().as_str()) {
                 loop {

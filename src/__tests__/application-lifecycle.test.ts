@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => {
   let pendingQuit = false;
   let restorePreviousSession = true;
   let annotationDisplayName = 'Guest';
+  let convertAutomatically = true;
   let confirmationChoices: boolean[] = [];
   let finishRestoration: (() => void) | null = null;
   let restorationBarrier = Promise.resolve();
@@ -112,6 +113,10 @@ const mocks = vi.hoisted(() => {
       annotationDisplayName = value;
     },
     annotationDisplayName: () => annotationDisplayName,
+    setConvertAutomatically(value: boolean) {
+      convertAutomatically = value;
+    },
+    convertAutomatically: () => convertAutomatically,
     setUseRealRestoration(value: boolean) {
       useRealRestoration = value;
     },
@@ -156,6 +161,7 @@ const mocks = vi.hoisted(() => {
       pendingQuit = false;
       restorePreviousSession = true;
       annotationDisplayName = 'Guest';
+      convertAutomatically = true;
       confirmationChoices = [];
       useRealRestoration = false;
       savedReadingSession = {
@@ -333,6 +339,7 @@ vi.mock('../scripts/settings', () => ({
           restorePreviousSession: mocks.restorePreviousSession(),
           defaultViewMode: 'continuous',
           annotationDisplayName: mocks.annotationDisplayName(),
+          convertAutomatically: mocks.convertAutomatically(),
         },
         keybinds: {},
       };
@@ -795,6 +802,52 @@ describe('application lifecycle composition', () => {
 
     expect(getAnnotationDisplayName()).toBe('Ada Lovelace');
     expect(setAnnotationDisplayName).toHaveBeenCalledWith('Ada Lovelace');
+  });
+
+  it('converts the Document being read unasked, and stops as soon as the setting is off', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      document.body.innerHTML = readerMarkup;
+      mocks.setUseRealRestoration(true);
+      const { surface } = createLifecycleSurface('/docs/report.pdf');
+      const modules = createModules({
+        realRestoration: {
+          source: {
+            describe: async (filePath) => ({ canonicalPath: filePath, title: 'report.pdf' }),
+            read: async () => ({ bytes: new Uint8Array([1]), sourceToken: 'saved-file' }),
+          },
+          createSurface: async () => surface,
+        },
+      });
+      const signals: AbortSignal[] = [];
+      const convertAutomatically = vi.fn(
+        (_token: string, request: { signal: AbortSignal }) =>
+          new Promise<void>((resolve) => {
+            signals.push(request.signal);
+            request.signal.addEventListener('abort', () => resolve());
+          }),
+      );
+      modules.markdownConverter = {
+        convertAutomatically,
+        missingPages: async () => ({ pageCount: 12, missingPages: [] }),
+      } as never;
+      const { initializeApplication } = await import('../application');
+      await initializeApplication(modules);
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(convertAutomatically).toHaveBeenCalledTimes(1);
+      expect(convertAutomatically).toHaveBeenCalledWith(
+        'saved-file',
+        expect.objectContaining({ firstPages: 50 }),
+      );
+      expect(document.getElementById('rendition-progress')?.hidden).toBe(true);
+
+      mocks.setConvertAutomatically(false);
+      await mocks.listeners.get('settings-changed')?.();
+      expect(signals[0]?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reveals a persistent startup error when initialization fails before the window is shown', async () => {

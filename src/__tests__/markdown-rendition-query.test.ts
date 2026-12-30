@@ -38,6 +38,7 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
       notConverted: [],
       lowConfidence: [],
     })),
+    convertAutomatically: vi.fn(async () => undefined),
     exportMarkdown: vi.fn(async () => ({
       passwordProtected: false,
       pageCount: 2,
@@ -437,6 +438,20 @@ describe('Document Query: converting the remaining pages', () => {
     expect(converter.missingPages).toHaveBeenCalledWith('saved-file-token');
     expect(converter.convertPages).toHaveBeenCalledWith('saved-file-token', { pages: [2] });
     expect(query?.savedVersion()).toBe('saved-file-token:0');
+    expect(reader.snapshot()).toEqual(before);
+  });
+
+  it('converts the saved file automatically without changing state', async () => {
+    const converter = fakeConverter();
+    const reader = await openReader(converter, runtime('saved-file-token'));
+    const before = reader.snapshot();
+    const request = {
+      firstPages: 50,
+      signal: new AbortController().signal,
+      pause: new AbortController().signal,
+    };
+    await reader.query(DOCUMENT.filePath)?.convertMarkdownAutomatically(request);
+    expect(converter.convertAutomatically).toHaveBeenCalledWith('saved-file-token', request);
     expect(reader.snapshot()).toEqual(before);
   });
 
