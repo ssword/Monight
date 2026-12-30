@@ -1,0 +1,307 @@
+//! Converted pages kept in Monight's private app data, so slow OCR is not repeated and an
+//! interrupted conversion continues where it stopped (ADR 0007).
+//!
+//! Only the Markdown Rendition module uses this. Each page is one file named by a digest of the
+//! page's content (see `page_fingerprint`), so it is found again after the PDF is annotated,
+//! moved or renamed, and no Document name or path is ever written. A page converted from a
+//! Text Layer is one file. Recognized Text is another, named with the rotation it was read at.
+//! A small record per Document holds what is remembered about the Document as a whole.
+//!
+//! Written like Recovery Drafts: a private directory, a staged file and an atomic replace. A
+//! file that does not check out is deleted and its page converted again. Two processes can
+//! share a store, since a file is always whole and holds the same text whoever wrote it.
+//! A file's modification time is when it was last used. Reading it again moves it forward at
+//! most once a day, and Settings reading usage totals never does.
+
+use crate::markdown_protocol::{OcrIdentity, PageSource, PageStatus, RenditionPage};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const MAGIC: &[u8; 8] = b"MONPAGE1";
+/// A file larger than this is not one of ours.
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Using a page again moves its last-used date forward only when it is this old.
+const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A store of converted pages in one directory. Opening it creates nothing.
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+}
+
+/// What a stored page must match to be used for the page now being asked for.
+pub struct Fresh<'a> {
+    /// The converter that would convert a Text Layer page now.
+    pub converter: &'a str,
+    /// The OCR model and Monight's OCR page handling as they are now.
+    pub ocr: Option<&'a OcrIdentity>,
+    /// Every page is to be recognized: only Recognized Text will do.
+    pub recognize_all: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    /// What the file was made for, checked against its name.
+    content: String,
+    /// The orientation the page was read at. Only Recognized Text has one.
+    rotation: Option<u16>,
+    /// The form field values the Markdown holds. Only a Text Layer page has them.
+    #[serde(default)]
+    form: Option<String>,
+    converter: String,
+    ocr: Option<OcrIdentity>,
+    source: PageSource,
+    forced: bool,
+    confidence: Option<f32>,
+    markdown: String,
+}
+
+/// What is remembered about a Document as a whole. Named by the Document's identity digest.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    /// The reader asked for every page to be recognized with OCR, until they say otherwise.
+    #[serde(default)]
+    recognize_all: bool,
+    #[serde(default)]
+    page_count: u32,
+}
+
+impl Store {
+    pub fn open(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn page_path(&self, content: &str, rotation: Option<u16>) -> PathBuf {
+        match rotation {
+            None => self.root.join(format!("p-{content}-text")),
+            Some(degrees) => self.root.join(format!("p-{content}-ocr{degrees}")),
+        }
+    }
+
+    fn document_path(&self, document: &str) -> PathBuf {
+        self.root.join(format!("d-{document}"))
+    }
+
+    /// The stored page for this content, when it may be used as it is: its converter or OCR
+    /// version is the current one and it is the kind of result now wanted. The returned page
+    /// carries the page number it was asked for.
+    pub fn load(
+        &self,
+        page: u32,
+        content: &str,
+        rotation: u16,
+        form: Option<&str>,
+        fresh: &Fresh<'_>,
+    ) -> Option<RenditionPage> {
+        if !is_digest(content) {
+            return None;
+        }
+        // The Text Layer result is preferred where either is acceptable.
+        let kinds: &[Option<u16>] = if fresh.recognize_all {
+            &[Some(rotation)]
+        } else {
+            &[None, Some(rotation)]
+        };
+        for &kind in kinds {
+            let path = self.page_path(content, kind);
+            let Some(entry) = self.read_entry(&path, content, kind) else {
+                continue;
+            };
+            let usable = match entry.source {
+                PageSource::TextLayer => {
+                    entry.converter == fresh.converter && entry.form.as_deref() == form
+                }
+                PageSource::RecognizedText => {
+                    entry.ocr.as_ref() == fresh.ocr && fresh.ocr.is_some()
+                        // Recognized because every page was, though its Text Layer was usable:
+                        // the automatic choice converts it again.
+                        && (fresh.recognize_all || !entry.forced)
+                }
+            };
+            if usable {
+                touch(&path);
+                return Some(RenditionPage {
+                    page,
+                    status: PageStatus::Converted,
+                    markdown: entry.markdown,
+                    source: Some(entry.source),
+                    confidence: entry.confidence,
+                    forced: entry.forced,
+                });
+            }
+        }
+        None
+    }
+
+    fn read_entry(&self, path: &Path, content: &str, kind: Option<u16>) -> Option<Entry> {
+        let metadata = std::fs::metadata(path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let entry = (metadata.len() <= MAX_FILE_BYTES)
+            .then(|| std::fs::read(path).ok())
+            .flatten()
+            .and_then(|bytes| decode::<Entry>(&bytes))
+            .filter(|entry| entry.content == content && entry.rotation == kind);
+        if entry.is_none() {
+            // Damaged, or not what its name says: convert the page again.
+            let _ = crate::recovery_drafts::remove_if_present(path);
+        }
+        entry
+    }
+
+    /// Keeps a converted page. Only a page that was converted is kept, and only with a
+    /// content digest to find it by. Failing to write is not an error for the conversion.
+    pub fn save(
+        &self,
+        page: &RenditionPage,
+        content: &str,
+        rotation: u16,
+        form: Option<&str>,
+        converter: &str,
+        ocr: Option<&OcrIdentity>,
+    ) -> Result<(), String> {
+        let Some(source) = page.source.filter(|_| page.status == PageStatus::Converted) else {
+            return Ok(());
+        };
+        if !is_digest(content) {
+            return Ok(());
+        }
+        let recognized = source == PageSource::RecognizedText;
+        let kind = recognized.then_some(rotation);
+        let entry = Entry {
+            content: content.to_owned(),
+            rotation: kind,
+            form: if recognized {
+                None
+            } else {
+                form.map(str::to_owned)
+            },
+            converter: converter.to_owned(),
+            ocr: if recognized { ocr.cloned() } else { None },
+            source,
+            forced: page.forced,
+            confidence: page.confidence,
+            markdown: page.markdown.clone(),
+        };
+        let bytes = encode(&entry)?;
+        let destination = self.page_path(content, kind);
+        // Another process may write the same page at the same moment: its file is as good.
+        if let Err(error) = crate::recovery_drafts::write_atomic(&self.root, &destination, &bytes) {
+            if !destination.exists() {
+                return Err(error);
+            }
+        }
+        // One result per page: the other kind of result for this content is out of date.
+        if recognized {
+            let _ = crate::recovery_drafts::remove_if_present(&self.page_path(content, None));
+        } else {
+            for degrees in [0, 90, 180, 270] {
+                let _ = crate::recovery_drafts::remove_if_present(
+                    &self.page_path(content, Some(degrees)),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes that the Document is in use, creating its record when it has none.
+    pub fn remember_document(&self, document: &str, page_count: u32) {
+        if !is_digest(document) {
+            return;
+        }
+        let path = self.document_path(document);
+        let known = self.read_record(&path);
+        match known {
+            Some(record) if record.page_count == page_count => touch(&path),
+            other => {
+                let record = Record {
+                    recognize_all: other.is_some_and(|r| r.recognize_all),
+                    page_count,
+                };
+                if let Ok(bytes) = encode(&record) {
+                    let _ = crate::recovery_drafts::write_atomic(&self.root, &path, &bytes);
+                }
+            }
+        }
+    }
+
+    /// Whether the reader asked for every page of this Document to be recognized with OCR.
+    pub fn recognize_all(&self, document: &str) -> bool {
+        is_digest(document)
+            && self
+                .read_record(&self.document_path(document))
+                .is_some_and(|record| record.recognize_all)
+    }
+
+    /// Remembers the reader's choice for the Document until they change it.
+    pub fn set_recognize_all(&self, document: &str, recognize_all: bool) -> Result<(), String> {
+        if !is_digest(document) {
+            return Err("That is not a Document identity".into());
+        }
+        let path = self.document_path(document);
+        let record = Record {
+            recognize_all,
+            page_count: self.read_record(&path).map_or(0, |r| r.page_count),
+        };
+        crate::recovery_drafts::write_atomic(&self.root, &path, &encode(&record)?)
+    }
+
+    fn read_record(&self, path: &Path) -> Option<Record> {
+        let metadata = std::fs::metadata(path).ok()?;
+        let record = (metadata.is_file() && metadata.len() <= MAX_FILE_BYTES)
+            .then(|| std::fs::read(path).ok())
+            .flatten()
+            .and_then(|bytes| decode::<Record>(&bytes));
+        if record.is_none() && metadata.is_file() {
+            let _ = crate::recovery_drafts::remove_if_present(path);
+        }
+        record
+    }
+}
+
+/// Content and Document digests are 64 lowercase hex digits: nothing else becomes a file name.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The file: a marker, a digest of the body so damage is noticed, and the body.
+fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+    let body = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    let mut file = Vec::with_capacity(body.len() + 8 + 32);
+    file.extend_from_slice(MAGIC);
+    file.extend_from_slice(&Sha256::digest(&body));
+    file.extend_from_slice(&body);
+    Ok(file)
+}
+
+fn decode<T: for<'de> Deserialize<'de>>(file: &[u8]) -> Option<T> {
+    let rest = file.strip_prefix(MAGIC.as_slice())?;
+    if rest.len() < 32 {
+        return None;
+    }
+    let (check, body) = rest.split_at(32);
+    if Sha256::digest(body).as_slice() != check {
+        return None;
+    }
+    serde_json::from_slice(body).ok()
+}
+
+/// Moves a file's last-used date forward, at most once a day.
+fn touch(path: &Path) {
+    let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+        return;
+    };
+    if SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age >= TOUCH_AFTER)
+    {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+}
