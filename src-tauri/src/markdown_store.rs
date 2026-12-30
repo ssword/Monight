@@ -363,9 +363,9 @@ impl Store {
         crate::recovery_drafts::write_atomic(&self.root, &path, &encode(&record)?)
     }
 
-    /// What was noted as failed for this Document with this converter. Asking counts as using
+    /// What was noted as failed for this Document with this converter and recognition. Asking counts as using
     /// the record, so it lasts while the Document is read.
-    pub fn skips(&self, document: &str, converter: &str, content: &str) -> Skips {
+    pub fn skips(&self, document: &str, tried_with: &str, content: &str) -> Skips {
         if !is_digest(document) {
             return Skips::default();
         }
@@ -373,7 +373,7 @@ impl Store {
         let Some(automatic) = self
             .read_record(&path)
             .and_then(|r| r.automatic)
-            .filter(|a| a.converter == converter)
+            .filter(|a| a.converter == tried_with)
         else {
             return Skips::default();
         };
@@ -385,8 +385,8 @@ impl Store {
     }
 
     /// Notes a page that failed, by its content digest.
-    pub fn note_failed_page(&self, document: &str, converter: &str, page: &str) {
-        self.note(document, converter, |automatic| {
+    pub fn note_failed_page(&self, document: &str, tried_with: &str, page: &str) {
+        self.note(document, tried_with, |automatic| {
             if !automatic.failed.iter().any(|p| p == page) {
                 automatic.failed.push(page.to_owned());
             }
@@ -394,14 +394,14 @@ impl Store {
     }
 
     /// Notes that converting this content failed as a whole.
-    pub fn note_gave_up(&self, document: &str, converter: &str, content: &str) {
-        self.note(document, converter, |automatic| {
+    pub fn note_gave_up(&self, document: &str, tried_with: &str, content: &str) {
+        self.note(document, tried_with, |automatic| {
             automatic.gave_up = Some(content.to_owned());
         });
     }
 
     /// Failing to write is not an error: the work is then tried again.
-    fn note(&self, document: &str, converter: &str, change: impl FnOnce(&mut Automatic)) {
+    fn note(&self, document: &str, tried_with: &str, change: impl FnOnce(&mut Automatic)) {
         if !is_digest(document) {
             return;
         }
@@ -410,9 +410,9 @@ impl Store {
         let mut automatic = record
             .automatic
             .take()
-            .filter(|a| a.converter == converter)
+            .filter(|a| a.converter == tried_with)
             .unwrap_or_else(|| Automatic {
-                converter: converter.to_owned(),
+                converter: tried_with.to_owned(),
                 ..Automatic::default()
             });
         change(&mut automatic);

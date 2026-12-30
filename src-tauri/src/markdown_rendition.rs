@@ -1,10 +1,11 @@
 //! Markdown Rendition: Monight's Markdown version of a Document, derived page by page.
 //!
 //! One module owns conversion (in the separate `monight-md-helper` process, with memory and
-//! time limits), the exported `.md` file, and the refusals a reader must be told about.
-//! Callers pass the saved PDF's bytes and ask for a rendition or an export. Page routing,
-//! the helper protocol and the platform limits stay in here. Stored renditions, OCR and
-//! page ranges join this module in later tickets and use the same entry points.
+//! time limits), OCR routing, the page store, automatic conversion's rules, the exported `.md`
+//! file, and the refusals a reader must be told about. Callers pass the saved PDF's bytes and
+//! ask for a rendition, an export, what is missing, or for pages to be stored. The helper
+//! protocol and the platform limits stay in here; the store's file format is in
+//! `markdown_store`.
 
 use crate::markdown_protocol::{
     wipe, Event, Limits, Mode, OcrIdentity, PageFingerprint, PageStatus, Refusal, Request,
@@ -602,7 +603,7 @@ impl Converter {
         }
         let mut converted = HashMap::new();
         let mut ocr = found.ocr.clone();
-        let converter = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
+        let tried_with = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
         if plan.recognize_all && self.mode == Mode::TextLayer {
             // Only Recognized Text will do, and this converter makes none. Reading the Text
             // Layer instead would replace a page's recognized result.
@@ -617,7 +618,7 @@ impl Converter {
                     if let Some(content) = &print.content {
                         if page.status == PageStatus::Failed {
                             if let Some(document) = &found.document {
-                                store.note_failed_page(document, &converter, content);
+                                store.note_failed_page(document, &tried_with, content);
                             }
                         }
                         let _ = store.save(
@@ -634,7 +635,7 @@ impl Converter {
             // Noted as soon as it happens, so that it is kept however the run then ends.
             let mut give_up = || {
                 if let Some(document) = &found.document {
-                    store.note_gave_up(document, &converter, &content_of(prints));
+                    store.note_gave_up(document, &tried_with, &content_of(prints));
                 }
             };
             let run = self.run_with(
@@ -782,8 +783,8 @@ impl Converter {
         let (Some(document), Some(prints)) = (&found.document, &plan.prints) else {
             return Ok(nothing(found.page_count));
         };
-        let converter = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
-        let skips = store.skips(document, &converter, &content_of(prints));
+        let tried_with = identity(&found.converter, found.ocr.as_ref(), plan.recognize_all);
+        let skips = store.skips(document, &tried_with, &content_of(prints));
         let pages: Vec<u32> = plan
             .missing
             .iter()
@@ -845,13 +846,13 @@ impl Converter {
             return Ok(None);
         };
         if let (Some(document), Some(prints)) = (&plan.found.document, &plan.prints) {
-            let converter = identity(
+            let tried_with = identity(
                 &plan.found.converter,
                 plan.found.ocr.as_ref(),
                 plan.recognize_all,
             );
             if store
-                .skips(document, &converter, &content_of(prints))
+                .skips(document, &tried_with, &content_of(prints))
                 .everything
             {
                 return Ok(None);
