@@ -80,6 +80,30 @@ struct Record {
     /// belong together. Never a name or a path.
     #[serde(default)]
     pages: Vec<String>,
+    /// What automatic conversion leaves alone (#213).
+    #[serde(default)]
+    automatic: Option<Automatic>,
+}
+
+/// Work that failed, so that it is not repeated unasked. It holds only digests.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Automatic {
+    /// The converter and OCR identity this was found with. Another one starts afresh.
+    converter: String,
+    /// Content digests of pages that failed.
+    #[serde(default)]
+    failed: Vec<String>,
+    /// A digest of the content that failed as a whole, by a crash or a limit.
+    #[serde(default)]
+    gave_up: Option<String>,
+}
+
+/// What automatic conversion should not try again for one Document.
+#[derive(Default)]
+pub struct Skips {
+    pub everything: bool,
+    pub pages: std::collections::HashSet<String>,
 }
 
 /// What the store holds, for Settings. Counting never counts as using what is stored.
@@ -251,8 +275,11 @@ impl Store {
                 touch(&path)
             }
             other => {
+                let (recognize_all, automatic) =
+                    other.map_or((false, None), |r| (r.recognize_all, r.automatic));
                 let record = Record {
-                    recognize_all: other.is_some_and(|r| r.recognize_all),
+                    recognize_all,
+                    automatic,
                     page_count,
                     pages: pages
                         .iter()
@@ -282,12 +309,68 @@ impl Store {
         }
         let path = self.document_path(document);
         let known = self.read_record(&path);
-        let record = Record {
-            recognize_all,
-            page_count: known.as_ref().map_or(0, |r| r.page_count),
-            pages: known.map(|r| r.pages).unwrap_or_default(),
-        };
+        let mut record = known.unwrap_or_default();
+        record.recognize_all = recognize_all;
         crate::recovery_drafts::write_atomic(&self.root, &path, &encode(&record)?)
+    }
+
+    /// What was noted as failed for this Document with this converter. Asking counts as using
+    /// the record, so it lasts while the Document is read.
+    pub fn skips(&self, document: &str, converter: &str, content: &str) -> Skips {
+        if !is_digest(document) {
+            return Skips::default();
+        }
+        let path = self.document_path(document);
+        let Some(automatic) = self
+            .read_record(&path)
+            .and_then(|r| r.automatic)
+            .filter(|a| a.converter == converter)
+        else {
+            return Skips::default();
+        };
+        touch(&path);
+        Skips {
+            everything: automatic.gave_up.as_deref() == Some(content),
+            pages: automatic.failed.into_iter().collect(),
+        }
+    }
+
+    /// Notes a page that failed, by its content digest.
+    pub fn note_failed_page(&self, document: &str, converter: &str, page: &str) {
+        self.note(document, converter, |automatic| {
+            if !automatic.failed.iter().any(|p| p == page) {
+                automatic.failed.push(page.to_owned());
+            }
+        });
+    }
+
+    /// Notes that converting this content failed as a whole.
+    pub fn note_gave_up(&self, document: &str, converter: &str, content: &str) {
+        self.note(document, converter, |automatic| {
+            automatic.gave_up = Some(content.to_owned());
+        });
+    }
+
+    /// Failing to write is not an error: the work is then tried again.
+    fn note(&self, document: &str, converter: &str, change: impl FnOnce(&mut Automatic)) {
+        if !is_digest(document) {
+            return;
+        }
+        let path = self.document_path(document);
+        let mut record = self.read_record(&path).unwrap_or_default();
+        let mut automatic = record
+            .automatic
+            .take()
+            .filter(|a| a.converter == converter)
+            .unwrap_or_else(|| Automatic {
+                converter: converter.to_owned(),
+                ..Automatic::default()
+            });
+        change(&mut automatic);
+        record.automatic = Some(automatic);
+        if let Ok(bytes) = encode(&record) {
+            let _ = crate::recovery_drafts::write_atomic(&self.root, &path, &bytes);
+        }
     }
 
     /// What is stored, without reading or moving the date of any page.

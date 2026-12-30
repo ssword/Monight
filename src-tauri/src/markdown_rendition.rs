@@ -103,17 +103,34 @@ enum Phase {
 /// the same gate as cancel: whichever comes first wins, so a cancel either stops the export
 /// before anything is published or learns it came too late and finds a whole file.
 #[derive(Clone)]
-pub struct CancelToken(std::sync::Arc<std::sync::Mutex<Phase>>);
+pub struct CancelToken {
+    phase: std::sync::Arc<std::sync::Mutex<Phase>>,
+    after_page: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Default for CancelToken {
     fn default() -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(Phase::Running)))
+        Self {
+            phase: std::sync::Arc::new(std::sync::Mutex::new(Phase::Running)),
+            after_page: Default::default(),
+        }
     }
 }
 
 impl CancelToken {
     fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.phase.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Asks the conversion to stop once the page being recognized is done and kept. It then
+    /// reports [`ConvertError::Cancelled`], as for [`cancel`](Self::cancel).
+    pub fn stop_after_page(&self) {
+        self.after_page
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn stops_after_page(&self) -> bool {
+        self.after_page.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// True when the work will stop (or already was stopped); false when it already
@@ -275,8 +292,69 @@ pub struct StoredPages {
     pub low_confidence: Vec<u32>,
 }
 
+/// What opening and fingerprinting a PDF found, remembered while Monight runs so that the
+/// same file is not fingerprinted again for the next question about it. Holds no text, and
+/// nothing of a password-protected Document.
+#[derive(Debug, Clone, Default)]
+pub struct FingerprintCache(std::sync::Arc<std::sync::Mutex<Vec<CachedFile>>>);
+
+/// One file's answer, locked while it is being found so that two askers open the PDF once.
+type CachedFile = (String, std::sync::Arc<std::sync::Mutex<Option<Rendition>>>);
+
+/// Files remembered: the Documents a reader moves between.
+const CACHED_FILES: usize = 8;
+
+impl FingerprintCache {
+    fn slot(&self, key: String) -> std::sync::Arc<std::sync::Mutex<Option<Rendition>>> {
+        let mut files = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = match files.iter().position(|(k, _)| *k == key) {
+            Some(at) => files.remove(at),
+            None => (key, Default::default()),
+        };
+        let slot = entry.1.clone();
+        files.push(entry);
+        if files.len() > CACHED_FILES {
+            files.remove(0);
+        }
+        slot
+    }
+}
+
+fn digest(parts: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The converter and recognition that found something, as one name.
+fn identity(converter: &str, ocr: Option<&OcrIdentity>) -> String {
+    let (model, handling) = ocr.map_or(("", 0), |o| (o.model.as_str(), o.handling));
+    digest(&[
+        converter.as_bytes(),
+        model.as_bytes(),
+        &handling.to_le_bytes(),
+    ])
+}
+
+/// The pages' content, as one name: it changes when any page's does, and not when the PDF is
+/// only annotated.
+fn content_of(prints: &HashMap<u32, PageFingerprint>) -> String {
+    let mut pages: Vec<(u32, &str)> = prints
+        .values()
+        .map(|p| (p.page, p.content.as_deref().unwrap_or_default()))
+        .collect();
+    pages.sort_unstable();
+    let parts: Vec<&[u8]> = pages.iter().map(|(_, c)| c.as_bytes()).collect();
+    digest(&parts)
+}
+
 #[derive(Debug, Clone)]
 pub struct Converter {
+    cache: FingerprintCache,
     helper: PathBuf,
     mode: Mode,
     store: Option<Store>,
@@ -292,6 +370,7 @@ impl Converter {
     /// A converter that reads Text Layers only; pages that need OCR come back not converted.
     pub fn new(helper: PathBuf) -> Self {
         Self {
+            cache: FingerprintCache::default(),
             helper,
             mode: Mode::TextLayer,
             store: None,
@@ -305,6 +384,12 @@ impl Converter {
     /// instead of converting a page again. Nothing of a password-protected Document is kept.
     pub fn storing_in(mut self, store: Store) -> Self {
         self.store = Some(store);
+        self
+    }
+
+    /// Shares what is learnt about each file with other converters.
+    pub fn sharing(mut self, cache: FingerprintCache) -> Self {
+        self.cache = cache;
         self
     }
 
@@ -446,10 +531,16 @@ impl Converter {
         }
         let mut converted = HashMap::new();
         let mut ocr = found.ocr.clone();
+        let converter = identity(&found.converter, found.ocr.as_ref());
         if !plan.missing.is_empty() {
             let mut keep = |page: &RenditionPage| {
                 if let Some(print) = prints.get(&page.page) {
                     if let Some(content) = &print.content {
+                        if page.status == PageStatus::Failed {
+                            if let Some(document) = &found.document {
+                                store.note_failed_page(document, &converter, content);
+                            }
+                        }
                         let _ = store.save(
                             page,
                             content,
@@ -473,7 +564,13 @@ impl Converter {
                     base: stored_pages,
                     on_page: &mut keep,
                 },
-            )?;
+            );
+            if let (Err(error), Some(document)) = (&run, &found.document) {
+                if gives_up(error) {
+                    store.note_gave_up(document, &converter, &content_of(prints));
+                }
+            }
+            let run = run?;
             ocr = run.ocr.clone();
             converted = run.pages.into_iter().map(|p| (p.page, p)).collect();
         }
@@ -525,6 +622,70 @@ impl Converter {
         })
     }
 
+    /// Converts and stores what is missing of the first `first_pages` pages, unasked: the
+    /// pages that already failed with this converter are left alone, and so is a Document
+    /// whose conversion crashed or exceeded a limit, until its content changes. A PDF that
+    /// needs a password or prohibits copying is refused and nothing about it is written.
+    pub fn store_automatically(
+        &self,
+        pdf: &[u8],
+        first_pages: u32,
+        control: &Control<'_>,
+    ) -> Result<StoredPages, ConvertError> {
+        let nothing = |page_count| StoredPages {
+            page_count,
+            converted_pages: 0,
+            not_converted: Vec::new(),
+            low_confidence: Vec::new(),
+        };
+        let Some(store) = &self.store else {
+            return Ok(nothing(0));
+        };
+        // A PDF that cannot be opened has no Document identity, so the file stands for it,
+        // and only an update can change the converter.
+        let version = env!("CARGO_PKG_VERSION");
+        let file = digest(&[b"file", pdf]);
+        if store.skips(&file, version, &file).everything {
+            return Ok(nothing(0));
+        }
+        let plan = match self.plan(store, pdf, None, control) {
+            Ok(plan) => plan,
+            Err(error) => {
+                // Unopened, its protection is unknown: an encrypted file is never noted.
+                let encrypted = pdf.windows(8).any(|w| w == b"/Encrypt");
+                if gives_up(&error) && !encrypted {
+                    store.note_gave_up(&file, version, &file);
+                }
+                return Err(error);
+            }
+        };
+        let found = &plan.found;
+        if found.password_protected {
+            return Err(ConvertError::PasswordRequired);
+        }
+        // Without an identity a failure could not be remembered.
+        let (Some(document), Some(prints)) = (&found.document, &plan.prints) else {
+            return Ok(nothing(found.page_count));
+        };
+        let converter = identity(&found.converter, found.ocr.as_ref());
+        let skips = store.skips(document, &converter, &content_of(prints));
+        let pages: Vec<u32> = plan
+            .missing
+            .iter()
+            .copied()
+            .filter(|page| *page <= first_pages && !skips.everything)
+            // A page too large to fingerprint would be converted and dropped every time.
+            .filter(|page| {
+                let content = prints.get(page).and_then(|p| p.content.as_deref());
+                content.is_some_and(|c| !skips.pages.contains(c))
+            })
+            .collect();
+        if pages.is_empty() {
+            return Ok(nothing(found.page_count));
+        }
+        self.store_pages(pdf, Some(&pages), Limits::TEXT_LAYER, control)
+    }
+
     /// Which of the requested pages (`None`: all) have no usable stored result, without
     /// converting anything: cheap enough to ask before offering to convert the rest.
     pub fn missing_pages(
@@ -560,19 +721,7 @@ impl Converter {
         pages: Option<&[u32]>,
         control: &Control<'_>,
     ) -> Result<Plan, ConvertError> {
-        let mut found = self.run_with(
-            pdf,
-            Mode::Inspect,
-            None,
-            Limits::TEXT_LAYER,
-            None,
-            control,
-            Run {
-                fingerprint: true,
-                base: 0,
-                on_page: &mut |_| {},
-            },
-        )?;
+        let mut found = self.fingerprinted(pdf, control)?;
         let wanted = wanted_pages(pages, found.page_count);
         if found.password_protected {
             // Nothing derived from it is kept, not even its identity.
@@ -614,6 +763,43 @@ impl Converter {
             have,
             missing,
         })
+    }
+
+    /// Opens the PDF and fingerprints its pages, once for each file.
+    fn fingerprinted(&self, pdf: &[u8], control: &Control<'_>) -> Result<Rendition, ConvertError> {
+        let open = || {
+            self.run_with(
+                pdf,
+                Mode::Inspect,
+                None,
+                Limits::TEXT_LAYER,
+                None,
+                control,
+                Run {
+                    fingerprint: true,
+                    base: 0,
+                    on_page: &mut |_| {},
+                },
+            )
+        };
+        // Nothing opened with a password is remembered.
+        if control.password.is_some() {
+            return open();
+        }
+        #[cfg(debug_assertions)]
+        let hook = self.hook.as_deref().unwrap_or_default();
+        #[cfg(not(debug_assertions))]
+        let hook = "";
+        let slot = self.cache.slot(digest(&[hook.as_bytes(), pdf]));
+        let mut known = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = known.as_ref() {
+            return Ok(found.clone());
+        }
+        let found = open()?;
+        if !found.password_protected {
+            *known = Some(found.clone());
+        }
+        Ok(found)
     }
 
     /// Converts the PDF and writes the `.md` file. Nothing is written unless every
@@ -757,18 +943,23 @@ impl Converter {
                 return Err(failure);
             };
             earlier.append(&mut collected.pages);
-            // Not passed to `on_page`: a page that failed this way is tried again next time.
-            earlier.push(RenditionPage {
+            let failed = RenditionPage {
                 page: culprit,
                 status: PageStatus::Failed,
                 markdown: String::new(),
                 source: None,
                 confidence: None,
                 forced: false,
-            });
+            };
+            // Never stored as a result, only noted as having failed.
+            on_page(&failed);
+            earlier.push(failed);
             let rest = order[position + 1..].to_vec();
             if rest.is_empty() {
                 return Ok(collected.into_rendition(earlier));
+            }
+            if control.token.stops_after_page() {
+                return Err(ConvertError::Cancelled);
             }
             pending = Some(rest);
         }
@@ -784,7 +975,9 @@ impl Converter {
         control: &Control<'_>,
         run: Run<'_>,
     ) -> Result<(Collected, Option<ConvertError>), ConvertError> {
-        if control.token.is_cancelled() {
+        if control.token.is_cancelled()
+            || (mode != Mode::Inspect && control.token.stops_after_page())
+        {
             return Err(ConvertError::Cancelled);
         }
         #[cfg(not(debug_assertions))]
@@ -925,11 +1118,19 @@ impl Converter {
                             on_page(page);
                         }
                         let is_page = matches!(event, Event::Page(_));
+                        // The page being recognized is done, or another is about to start.
+                        let between_pages = matches!(event, Event::Starting { .. })
+                            || matches!(&event, Event::Page(p) if collected.current == Some(p.page));
                         collected.accept(event);
                         if is_page {
                             if let Some(progress) = &control.progress {
                                 progress(base + collected.pages.len() as u32);
                             }
+                        }
+                        if between_pages && control.token.stops_after_page() {
+                            verdict = Some(ConvertError::Cancelled);
+                            let _ = child.kill();
+                            break;
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -950,6 +1151,15 @@ impl Converter {
         });
         (collected, verdict)
     }
+}
+
+/// Failures that would happen again on the same content, so automatic conversion does not
+/// try it again unasked.
+fn gives_up(error: &ConvertError) -> bool {
+    matches!(
+        error,
+        ConvertError::Crashed | ConvertError::TimedOut | ConvertError::Unreadable
+    )
 }
 
 /// Helper runs that stop on a page and are started again for the pages after it.

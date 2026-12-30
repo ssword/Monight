@@ -1,0 +1,276 @@
+//! Automatic conversion (#213), tested through the Markdown Rendition module with the real
+//! helper and a temporary store: what gets stored, and what is left alone.
+
+use lopdf_helper::{dictionary, Document, Object, Stream};
+use monight_lib::markdown_protocol::Limits;
+use monight_lib::markdown_rendition::{
+    CancelToken, Control, ConvertError, Converter, FingerprintCache, Store, StoredPages,
+};
+use std::path::Path;
+
+fn helper() -> std::path::PathBuf {
+    env!("CARGO_BIN_EXE_monight-md-helper").into()
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("fixture")
+}
+
+/// A converter as the app makes it, keeping its pages in `folder`. A new one over the same
+/// folder is what a restarted Monight sees.
+fn converter(folder: &Path) -> Converter {
+    Converter::new(helper())
+        .recognizing()
+        .storing_in(Store::open(folder.join("store")))
+}
+
+fn control() -> Control<'static> {
+    Control::new(CancelToken::default())
+}
+
+fn automatically(converter: &Converter, pdf: &[u8]) -> Result<StoredPages, ConvertError> {
+    converter.store_automatically(pdf, 50, &control())
+}
+
+fn missing(folder: &Path, pdf: &[u8]) -> Vec<u32> {
+    converter(folder)
+        .missing_pages(pdf, None, &control())
+        .expect("counts")
+        .pages
+}
+
+fn stored_files(folder: &Path) -> usize {
+    std::fs::read_dir(folder.join("store")).map_or(0, |entries| entries.count())
+}
+
+/// A PDF whose pages each hold one line of Text Layer.
+fn text_pdf(pages: u32) -> Vec<u8> {
+    let mut document = Document::with_version("1.5");
+    let pages_id = document.new_object_id();
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let kids: Vec<Object> = (1..=pages)
+        .map(|number| {
+            let text = format!("BT /F1 14 Tf 72 700 Td (This is the text of page {number}.) Tj ET");
+            let content = document.add_object(Stream::new(dictionary! {}, text.into_bytes()));
+            Object::Reference(document.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+                "Contents" => content,
+            }))
+        })
+        .collect();
+    document.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => pages, "Kids" => kids }),
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    document.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).expect("saves");
+    bytes
+}
+
+/// The same PDF with something more painted on one page.
+fn with_page_changed(pdf: &[u8], number: u32) -> Vec<u8> {
+    let mut document = Document::load_mem(pdf).expect("loads");
+    let page = document.get_pages()[&number];
+    document
+        .add_page_contents(page, b"q 0 0 0 rg 5 5 3 3 re f Q".to_vec())
+        .expect("adds");
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).expect("saves");
+    bytes
+}
+
+fn require_runtime() {
+    assert!(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("ocr-runtime")
+            .is_dir(),
+        "run `node scripts/fetch-ocr-runtime.mjs` first"
+    );
+}
+
+#[test]
+fn only_the_first_50_pages_are_converted_and_a_shorter_document_in_full() {
+    let home = tempfile::tempdir().unwrap();
+    let long = text_pdf(53);
+    let done = automatically(&converter(home.path()), &long).unwrap();
+    assert_eq!(done.converted_pages, 50);
+    assert_eq!(missing(home.path(), &long), [51, 52, 53]);
+
+    let home = tempfile::tempdir().unwrap();
+    let short = text_pdf(3);
+    assert_eq!(
+        automatically(&converter(home.path()), &short)
+            .unwrap()
+            .converted_pages,
+        3
+    );
+    assert!(missing(home.path(), &short).is_empty());
+}
+
+#[test]
+fn a_page_that_crashed_the_converter_is_left_alone_until_it_or_the_converter_changes() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-statement.pdf");
+
+    let crashing = converter(home.path()).with_helper_hook("abortAtPage=2");
+    let first = automatically(&crashing, &scan).unwrap();
+    assert_eq!(first.not_converted, [2]);
+
+    // Restarted, and with nothing wrong with the helper any more: still not tried.
+    let again = automatically(&converter(home.path()), &scan).unwrap();
+    assert_eq!((again.converted_pages, again.not_converted), (0, vec![]));
+    assert_eq!(missing(home.path(), &scan), [2]);
+
+    // The page changed: tried again.
+    let changed = with_page_changed(&scan, 2);
+    assert_eq!(
+        automatically(&converter(home.path()), &changed)
+            .unwrap()
+            .converted_pages,
+        1
+    );
+
+    // Recognition changed: tried again.
+    let newer = converter(home.path()).with_helper_hook("ocrhandling=99;abortAtPage=2");
+    assert_eq!(automatically(&newer, &scan).unwrap().not_converted, [2]);
+}
+
+#[test]
+fn a_reader_is_always_tried_whatever_crashed_before() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-statement.pdf");
+    let crashing = converter(home.path()).with_helper_hook("abortAtPage=2");
+    automatically(&crashing, &scan).unwrap();
+
+    let asked = converter(home.path())
+        .store_pages(&scan, None, Limits::TEXT_LAYER, &control())
+        .unwrap();
+    assert_eq!((asked.converted_pages, asked.not_converted), (1, vec![]));
+}
+
+#[test]
+fn a_run_that_failed_as_a_whole_is_not_tried_again_until_the_content_changes() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-orientations.pdf");
+    let crashing = converter(home.path()).with_helper_hook("abortAtPage=all");
+    assert_eq!(
+        automatically(&crashing, &scan).unwrap_err(),
+        ConvertError::Crashed
+    );
+
+    let again = automatically(&converter(home.path()), &scan).unwrap();
+    assert_eq!(again.converted_pages, 0);
+
+    let changed = with_page_changed(&scan, 1);
+    let retried = converter(home.path()).with_helper_hook("abortAtPage=all");
+    assert_eq!(
+        automatically(&retried, &changed).unwrap_err(),
+        ConvertError::Crashed
+    );
+}
+
+#[test]
+fn a_pdf_that_crashes_the_converter_on_opening_is_not_opened_again() {
+    let home = tempfile::tempdir().unwrap();
+    let pdf = text_pdf(2);
+    let crashing = converter(home.path()).with_helper_hook("abort");
+    assert_eq!(
+        automatically(&crashing, &pdf).unwrap_err(),
+        ConvertError::Crashed
+    );
+    assert_eq!(
+        automatically(&converter(home.path()), &pdf)
+            .unwrap()
+            .converted_pages,
+        0
+    );
+    assert_eq!(missing(home.path(), &pdf), [1, 2], "a reader still can");
+}
+
+#[test]
+fn protected_pdfs_are_refused_and_nothing_about_them_is_written() {
+    let home = tempfile::tempdir().unwrap();
+    for (name, refusal) in [
+        ("permission-restricted", ConvertError::CopyProhibited),
+        ("password-encrypted", ConvertError::PasswordRequired),
+    ] {
+        let pdf = fixture(&format!("protected-documents/{name}.pdf"));
+        assert_eq!(
+            automatically(&converter(home.path()), &pdf).unwrap_err(),
+            refusal
+        );
+        // Even when opening it crashes the converter.
+        let crashing = converter(home.path()).with_helper_hook("abort");
+        assert_eq!(
+            automatically(&crashing, &pdf).unwrap_err(),
+            ConvertError::Crashed
+        );
+        assert_eq!(stored_files(home.path()), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_stop_asked_for_during_a_page_keeps_that_page_and_converts_no_more() {
+    require_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let scan = fixture("ocr/scanned-statement.pdf");
+    let token = CancelToken::default();
+    let stop = token.clone();
+    let asked = Control::new(token).on_progress(move |done| {
+        // Page 1 is in; ask while page 2, which is slow, is being read.
+        if done == 1 {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                stop.stop_after_page();
+            });
+        }
+    });
+    let slow = converter(home.path()).with_helper_hook("sleepAtPage=2");
+    let stopped = slow.store_automatically(&scan, 50, &asked);
+
+    assert_eq!(stopped.unwrap_err(), ConvertError::Cancelled);
+    assert_eq!(missing(home.path(), &scan), [3]);
+    assert_eq!(
+        automatically(&converter(home.path()), &scan)
+            .unwrap()
+            .converted_pages,
+        1,
+        "resuming asks only for what is missing"
+    );
+}
+
+#[test]
+fn a_document_is_fingerprinted_once_however_often_it_is_asked_about() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = FingerprintCache::default();
+    let pdf = text_pdf(2);
+    let asked = converter(home.path())
+        .sharing(cache.clone())
+        .missing_pages(&pdf, None, &control())
+        .unwrap();
+    assert_eq!(asked.pages, [1, 2]);
+
+    // A converter whose helper cannot even start still knows the answer.
+    let without_helper = Converter::new(home.path().join("no-such-helper"))
+        .recognizing()
+        .storing_in(Store::open(home.path().join("store")))
+        .sharing(cache);
+    let again = without_helper
+        .missing_pages(&pdf, None, &control())
+        .unwrap();
+    assert_eq!(again.pages, [1, 2]);
+}

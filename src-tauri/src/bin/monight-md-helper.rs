@@ -890,13 +890,16 @@ mod test_hooks {
     }
 
     /// `abortAtPage=N` stops the helper as it reaches page N; `abortAtPage=all`, at its first page.
-    /// Hooks are separated by semicolons.
+    /// `sleepAtPage=N` makes page N slow. Hooks are separated by semicolons.
     pub fn at_page(hooks: &str, page: u32) {
         for hook in hooks.split(';') {
             if let Some(wanted) = hook.strip_prefix("abortAtPage=") {
                 if wanted == "all" || wanted == page.to_string() {
                     std::process::abort();
                 }
+            }
+            if hook.strip_prefix("sleepAtPage=") == Some(page.to_string().as_str()) {
+                std::thread::sleep(std::time::Duration::from_secs(3));
             }
             if hook.strip_prefix("spinAtPage=") == Some(page.to_string().as_str()) {
                 loop {

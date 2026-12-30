@@ -331,6 +331,7 @@ pub fn run() {
         .manage(recovery_drafts::RecoveryDrafts::default())
         .manage(commands::MarkdownDestinations::default())
         .manage(commands::MarkdownExports::default())
+        .manage(markdown_rendition::FingerprintCache::default())
         .invoke_handler(tauri::generate_handler![
             commands::inspect_recovery_draft,
             commands::read_recovery_draft,
@@ -366,6 +367,8 @@ pub fn run() {
             commands::cancel_markdown_export,
             commands::markdown_missing_pages,
             commands::convert_markdown_pages,
+            commands::convert_markdown_automatically,
+            commands::pause_markdown_conversion,
             commands::fit_main_window_for_pdf,
             commands::set_window_chrome,
             commands::actual_size_zoom,
