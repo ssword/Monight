@@ -257,9 +257,7 @@ fn encrypted_report(user: &str, permissions: lopdf_helper::Permissions) -> Vec<u
     use lopdf_helper::{Document, EncryptionState, EncryptionVersion};
     let mut document = Document::load_mem(&fixture("markdown/mixed-report.pdf")).unwrap();
     let id = lopdf_helper::Object::string_literal(b"0123456789abcdef".to_vec());
-    document
-        .trailer
-        .set("ID", vec![id.clone(), id]);
+    document.trailer.set("ID", vec![id.clone(), id]);
     let state = EncryptionState::try_from(EncryptionVersion::V2 {
         document: &document,
         owner_password: "owner-secret",
@@ -282,7 +280,11 @@ fn a_password_protected_pdf_that_prohibits_copying_is_refused_once_opened() {
     // Without the password nobody can tell yet: ask for it first.
     assert_eq!(
         helper
-            .inspect(&pdf, Limits::TEXT_LAYER, &Control::new(CancelToken::default()))
+            .inspect(
+                &pdf,
+                Limits::TEXT_LAYER,
+                &Control::new(CancelToken::default())
+            )
             .unwrap_err(),
         ConvertError::PasswordRequired
     );
@@ -311,7 +313,10 @@ fn a_password_protected_pdf_that_prohibits_copying_is_refused_once_opened() {
 #[test]
 fn a_protected_pdf_that_allows_copying_exports_with_its_password() {
     use lopdf_helper::Permissions;
-    let pdf = encrypted_report("reader-pass", Permissions::COPYABLE | Permissions::PRINTABLE);
+    let pdf = encrypted_report(
+        "reader-pass",
+        Permissions::COPYABLE | Permissions::PRINTABLE,
+    );
     let folder = tempfile::tempdir().unwrap();
     let outcome = converter()
         .export_controlled(
@@ -380,7 +385,9 @@ fn exporting_a_protected_pdf_writes_nothing_but_the_exported_file() {
     assert_eq!(names, ["out.md"], "only the exported file is in the folder");
     // The exported file holds the document's text, not the password.
     let exported = std::fs::read(folder.path().join("out.md")).unwrap();
-    assert!(!exported.windows(secret.len()).any(|w| w == secret.as_bytes()));
+    assert!(!exported
+        .windows(secret.len())
+        .any(|w| w == secret.as_bytes()));
     // Neither the password nor decrypted text is left anywhere an export could write: the
     // destination folder and the temporary folder the helper works in.
     for root in [folder.path(), std::env::temp_dir().as_path()] {
@@ -394,7 +401,10 @@ fn exporting_a_protected_pdf_writes_nothing_but_the_exported_file() {
             // The exported file itself is meant to hold the text.
             .filter(|p| !p.starts_with(folder.path()))
             .collect();
-    assert!(temp_leaks.is_empty(), "decrypted text found in {temp_leaks:?}");
+    assert!(
+        temp_leaks.is_empty(),
+        "decrypted text found in {temp_leaks:?}"
+    );
 }
 
 #[test]

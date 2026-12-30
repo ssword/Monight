@@ -150,6 +150,8 @@ pub enum Event {
         encrypted: bool,
     },
     Page(RenditionPage),
-    Refused { reason: Refusal },
+    Refused {
+        reason: Refusal,
+    },
     Done,
 }

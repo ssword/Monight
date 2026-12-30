@@ -493,7 +493,10 @@ mod tests {
         {
             let state = exports.lock();
             assert!(state.running.is_empty());
-            assert!(state.early.is_empty(), "no entry was created for the ended export");
+            assert!(
+                state.early.is_empty(),
+                "no entry was created for the ended export"
+            );
         }
         let started = std::time::Instant::now();
         exports.cancel_all_and_wait(std::time::Duration::from_secs(5));

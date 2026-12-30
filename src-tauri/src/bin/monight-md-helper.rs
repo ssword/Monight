@@ -179,7 +179,9 @@ fn inspect(pdf: &[u8], password: Option<&str>, decrypt: bool) -> Result<Opened, 
         document.trailer.remove(b"Encrypt");
         document.encryption_state = None;
         let mut bytes = Vec::new();
-        document.save_to(&mut bytes).map_err(|_| Refusal::Unreadable)?;
+        document
+            .save_to(&mut bytes)
+            .map_err(|_| Refusal::Unreadable)?;
         Some(bytes)
     } else {
         None
