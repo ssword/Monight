@@ -1,9 +1,13 @@
 //! Markdown Rendition module, tested through its public interface with the real helper.
 
+use lopdf_helper as _;
 use monight_lib::markdown_protocol::{Limits, PageSource, PageStatus};
 use monight_lib::markdown_rendition::{
-    markdown_destination, CancelToken, Control, ConvertError, Converter, Destination, Rendition,
+    markdown_destination, CancelToken, Control, ConvertError, Converter, Destination, Password,
+    Rendition,
 };
+
+const PASSWORD: &str = "monight-test-password";
 
 fn converter() -> Converter {
     Converter::new(env!("CARGO_BIN_EXE_monight-md-helper").into())
@@ -154,8 +158,12 @@ fn a_digitally_signed_pdf_exports() {
     assert!(page(&rendition, 1).markdown.contains("moon first page"));
 }
 
+fn with_password(password: &str) -> Control<'static> {
+    Control::new(CancelToken::default()).with_password(Password::new(password))
+}
+
 #[test]
-fn a_password_protected_pdf_is_refused_for_now() {
+fn a_password_protected_pdf_asks_for_its_password() {
     let error = converter()
         .convert(
             &fixture("protected-documents/password-encrypted.pdf"),
@@ -164,6 +172,244 @@ fn a_password_protected_pdf_is_refused_for_now() {
         )
         .unwrap_err();
     assert_eq!(error, ConvertError::PasswordRequired);
+}
+
+#[test]
+fn a_wrong_password_is_told_apart_from_a_missing_one() {
+    let error = converter()
+        .convert_controlled(
+            &fixture("protected-documents/password-encrypted.pdf"),
+            None,
+            Limits::TEXT_LAYER,
+            &with_password("not the password"),
+        )
+        .unwrap_err();
+    assert_eq!(error, ConvertError::IncorrectPassword);
+}
+
+#[test]
+fn the_right_password_converts_and_the_result_says_the_document_is_protected() {
+    let rendition = converter()
+        .convert_controlled(
+            &fixture("protected-documents/password-encrypted.pdf"),
+            None,
+            Limits::TEXT_LAYER,
+            &with_password(PASSWORD),
+        )
+        .unwrap();
+    assert!(rendition.password_protected);
+    assert!(rendition.encrypted);
+    assert!(!rendition.pages.is_empty());
+    assert!(rendition
+        .pages
+        .iter()
+        .all(|p| p.status == PageStatus::Converted));
+    assert!(rendition.pages.iter().any(|p| !p.markdown.is_empty()));
+}
+
+#[test]
+fn inspecting_checks_the_password_without_converting() {
+    let pdf = fixture("protected-documents/password-encrypted.pdf");
+    let control = |pw: Option<&str>| match pw {
+        Some(pw) => with_password(pw),
+        None => Control::new(CancelToken::default()),
+    };
+    let helper = converter();
+    assert_eq!(
+        helper
+            .inspect(&pdf, Limits::TEXT_LAYER, &control(None))
+            .unwrap_err(),
+        ConvertError::PasswordRequired
+    );
+    assert_eq!(
+        helper
+            .inspect(&pdf, Limits::TEXT_LAYER, &control(Some("nope")))
+            .unwrap_err(),
+        ConvertError::IncorrectPassword
+    );
+    let opened = helper
+        .inspect(&pdf, Limits::TEXT_LAYER, &control(Some(PASSWORD)))
+        .unwrap();
+    assert!(opened.password_protected);
+    assert!(opened.pages.is_empty(), "no page is converted");
+    assert!(opened.page_count > 0);
+}
+
+#[test]
+fn a_pdf_that_opens_without_a_password_is_not_password_protected() {
+    let plain = mixed_report();
+    assert!(!plain.password_protected);
+    assert!(!plain.encrypted);
+    // Owner-only encryption opens with the empty password: encrypted, not password-protected.
+    let signed = converter()
+        .convert(
+            &fixture("protected-documents/digitally-signed.pdf"),
+            None,
+            Limits::TEXT_LAYER,
+        )
+        .unwrap();
+    assert!(!signed.password_protected);
+}
+
+/// The fixture PDFs encrypted by the test itself, so a rule can be tried in combinations the
+/// stored fixtures don't cover.
+fn encrypted_report(user: &str, permissions: lopdf_helper::Permissions) -> Vec<u8> {
+    use lopdf_helper::{Document, EncryptionState, EncryptionVersion};
+    let mut document = Document::load_mem(&fixture("markdown/mixed-report.pdf")).unwrap();
+    let id = lopdf_helper::Object::string_literal(b"0123456789abcdef".to_vec());
+    document
+        .trailer
+        .set("ID", vec![id.clone(), id]);
+    let state = EncryptionState::try_from(EncryptionVersion::V2 {
+        document: &document,
+        owner_password: "owner-secret",
+        user_password: user,
+        key_length: 128,
+        permissions,
+    })
+    .unwrap();
+    document.encrypt(&state).unwrap();
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn a_password_protected_pdf_that_prohibits_copying_is_refused_once_opened() {
+    use lopdf_helper::Permissions;
+    let pdf = encrypted_report("reader-pass", Permissions::PRINTABLE);
+    let helper = converter();
+    // Without the password nobody can tell yet: ask for it first.
+    assert_eq!(
+        helper
+            .inspect(&pdf, Limits::TEXT_LAYER, &Control::new(CancelToken::default()))
+            .unwrap_err(),
+        ConvertError::PasswordRequired
+    );
+    // Once opened, the copy rule applies, for inspection and for export alike.
+    assert_eq!(
+        helper
+            .inspect(&pdf, Limits::TEXT_LAYER, &with_password("reader-pass"))
+            .unwrap_err(),
+        ConvertError::CopyProhibited
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("out.md");
+    let error = helper
+        .export_controlled(
+            &pdf,
+            None,
+            Limits::TEXT_LAYER,
+            &chosen(&target),
+            &with_password("reader-pass"),
+        )
+        .unwrap_err();
+    assert_eq!(error, ConvertError::CopyProhibited);
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_protected_pdf_that_allows_copying_exports_with_its_password() {
+    use lopdf_helper::Permissions;
+    let pdf = encrypted_report("reader-pass", Permissions::COPYABLE | Permissions::PRINTABLE);
+    let folder = tempfile::tempdir().unwrap();
+    let outcome = converter()
+        .export_controlled(
+            &pdf,
+            None,
+            Limits::TEXT_LAYER,
+            &chosen(&folder.path().join("report.md")),
+            &with_password("reader-pass"),
+        )
+        .unwrap();
+    assert!(outcome.password_protected);
+    let file = std::fs::read_to_string(folder.path().join("report.md")).unwrap();
+    assert!(file.contains("# Harbour Overview"));
+}
+
+/// Every file under `root` (to a few levels) changed since `since` whose bytes contain `needle`.
+fn files_containing(
+    root: &std::path::Path,
+    needle: &[u8],
+    depth: u32,
+    since: std::time::SystemTime,
+) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() && depth > 0 {
+            found.extend(files_containing(&path, needle, depth - 1, since));
+        } else if meta.is_file()
+            && meta.len() < 64 * 1024 * 1024
+            && meta.modified().is_ok_and(|m| m >= since)
+        {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if bytes.windows(needle.len()).any(|w| w == needle) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn exporting_a_protected_pdf_writes_nothing_but_the_exported_file() {
+    use lopdf_helper::Permissions;
+    let secret = "pw-canary-7f3a91c2";
+    let pdf = encrypted_report(secret, Permissions::COPYABLE | Permissions::PRINTABLE);
+    let folder = tempfile::tempdir().unwrap();
+    let started = std::time::SystemTime::now();
+    converter()
+        .export_controlled(
+            &pdf,
+            None,
+            Limits::TEXT_LAYER,
+            &chosen(&folder.path().join("out.md")),
+            &with_password(secret),
+        )
+        .unwrap();
+    let names: Vec<_> = std::fs::read_dir(folder.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["out.md"], "only the exported file is in the folder");
+    // The exported file holds the document's text, not the password.
+    let exported = std::fs::read(folder.path().join("out.md")).unwrap();
+    assert!(!exported.windows(secret.len()).any(|w| w == secret.as_bytes()));
+    // Neither the password nor decrypted text is left anywhere an export could write: the
+    // destination folder and the temporary folder the helper works in.
+    for root in [folder.path(), std::env::temp_dir().as_path()] {
+        let leaks = files_containing(root, secret.as_bytes(), 2, started);
+        assert!(leaks.is_empty(), "password found in {leaks:?}");
+    }
+    let decrypted_marker = b"Harbour Overview";
+    let temp_leaks: Vec<_> =
+        files_containing(std::env::temp_dir().as_path(), decrypted_marker, 2, started)
+            .into_iter()
+            // The exported file itself is meant to hold the text.
+            .filter(|p| !p.starts_with(folder.path()))
+            .collect();
+    assert!(temp_leaks.is_empty(), "decrypted text found in {temp_leaks:?}");
+}
+
+#[test]
+fn the_password_never_shows_in_debug_output_or_error_text() {
+    let secret = Password::new("pw-canary-7f3a91c2");
+    assert!(!format!("{secret:?}").contains("canary"));
+    let error = converter()
+        .convert_controlled(
+            &fixture("protected-documents/password-encrypted.pdf"),
+            None,
+            Limits::TEXT_LAYER,
+            &Control::new(CancelToken::default()).with_password(secret),
+        )
+        .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("canary"));
 }
 
 #[test]

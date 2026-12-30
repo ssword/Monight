@@ -10,7 +10,7 @@
 mod protocol;
 
 use protocol::{
-    Event, Mode, PageSource, PageStatus, Refusal, RenditionPage, Request, PROTOCOL_VERSION,
+    wipe, Event, Mode, PageSource, PageStatus, Refusal, RenditionPage, Request, PROTOCOL_VERSION,
 };
 use std::io::{BufRead, Read, Write};
 
@@ -44,7 +44,10 @@ fn run() -> Result<(), i32> {
     // A header line can't be longer than a few hundred bytes; refuse anything absurd.
     let mut limited = (&mut stdin).take(64 * 1024);
     limited.read_line(&mut header).map_err(|_| 2)?;
-    let request: Request = serde_json::from_str(header.trim()).map_err(|_| 2)?;
+    let parsed = serde_json::from_str(header.trim());
+    // The header line holds the password; do not keep it around.
+    wipe(&mut header);
+    let request: Request = parsed.map_err(|_| 2)?;
     if request.version != PROTOCOL_VERSION {
         return Err(2);
     }
@@ -71,18 +74,32 @@ fn run() -> Result<(), i32> {
 }
 
 fn convert(request: &Request, pdf: &[u8]) {
-    let Mode::TextLayer = request.mode;
-    let page_count = match inspect(pdf) {
-        Ok(count) => count,
+    let opened = inspect(
+        pdf,
+        request.password.as_ref().map(|p| p.expose()),
+        request.mode == Mode::TextLayer,
+    );
+    let opened = match opened {
+        Ok(opened) => opened,
         Err(reason) => {
             emit(&Event::Refused { reason });
             return;
         }
     };
     emit(&Event::Document {
-        page_count,
+        page_count: opened.page_count,
         converter: CONVERTER.to_string(),
+        password_protected: opened.password_protected,
+        encrypted: opened.encrypted,
     });
+    if request.mode == Mode::Inspect {
+        emit(&Event::Done);
+        return;
+    }
+    // pdf-inspector takes no password, so a PDF that needed one is converted from a
+    // decrypted copy held in memory only.
+    let decrypted = opened.plaintext;
+    let pdf = decrypted.as_deref().unwrap_or(pdf);
     let zero_based: Option<Vec<u32>> = request
         .pages
         .as_ref()
@@ -122,23 +139,57 @@ fn rendition_page(page: pdf_inspector::PageMarkdown) -> RenditionPage {
     }
 }
 
+struct Opened {
+    page_count: u32,
+    password_protected: bool,
+    encrypted: bool,
+    /// The PDF without encryption, when it needed a password. Never written anywhere.
+    plaintext: Option<Vec<u8>>,
+}
+
 /// Opens the PDF just far enough to refuse protected files and count pages.
 /// pdf-inspector does not look at the copy permission, so the helper does.
-fn inspect(pdf: &[u8]) -> Result<u32, Refusal> {
+fn inspect(pdf: &[u8], password: Option<&str>, decrypt: bool) -> Result<Opened, Refusal> {
     use lopdf_helper::{Document, Error, Permissions};
     // Owner-only protection opens with the empty user password, like a reader would.
-    let document = match Document::load_mem_with_password(pdf, "") {
-        Ok(document) => document,
-        Err(Error::InvalidPassword) => return Err(Refusal::PasswordRequired),
+    let (document, password_protected) = match Document::load_mem_with_password(pdf, "") {
+        Ok(document) => (document, false),
+        Err(Error::InvalidPassword) => {
+            let Some(password) = password.filter(|p| !p.is_empty()) else {
+                return Err(Refusal::PasswordRequired);
+            };
+            match Document::load_mem_with_password(pdf, password) {
+                Ok(document) => (document, true),
+                Err(Error::InvalidPassword) => return Err(Refusal::IncorrectPassword),
+                Err(_) => return Err(Refusal::Unreadable),
+            }
+        }
         Err(_) => return Err(Refusal::Unreadable),
     };
+    let mut document = document;
+    let encrypted = document.encryption_state.is_some() || document.trailer.has(b"Encrypt");
     if let Some(state) = document.encryption_state.as_ref() {
         // The accessibility bit is deliberately not honoured: the spec says "prohibits copying".
         if !state.permissions().contains(Permissions::COPYABLE) {
             return Err(Refusal::CopyProhibited);
         }
     }
-    Ok(document.get_pages().len() as u32)
+    let page_count = document.get_pages().len() as u32;
+    let plaintext = if password_protected && decrypt {
+        document.trailer.remove(b"Encrypt");
+        document.encryption_state = None;
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).map_err(|_| Refusal::Unreadable)?;
+        Some(bytes)
+    } else {
+        None
+    };
+    Ok(Opened {
+        page_count,
+        password_protected,
+        encrypted,
+        plaintext,
+    })
 }
 
 mod sandbox {
