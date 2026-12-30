@@ -29,7 +29,10 @@ fn main() {
 fn emit(event: &Event) {
     let mut out = std::io::stdout().lock();
     let line = serde_json::to_string(event).expect("events serialize");
-    if out.write_all(line.as_bytes()).is_err() || out.write_all(b"\n").is_err() || out.flush().is_err() {
+    if out.write_all(line.as_bytes()).is_err()
+        || out.write_all(b"\n").is_err()
+        || out.flush().is_err()
+    {
         std::process::exit(3);
     }
 }
@@ -50,7 +53,10 @@ fn run() -> Result<(), i32> {
         test_hooks::run(hook);
     }
     let mut pdf = Vec::new();
-    stdin.take(request.pdf_length).read_to_end(&mut pdf).map_err(|_| 2)?;
+    stdin
+        .take(request.pdf_length)
+        .read_to_end(&mut pdf)
+        .map_err(|_| 2)?;
     if pdf.len() as u64 != request.pdf_length {
         return Err(2);
     }
@@ -88,7 +94,9 @@ fn convert(request: &Request, pdf: &[u8]) {
             }
             emit(&Event::Done);
         }
-        Err(_) => emit(&Event::Refused { reason: Refusal::Unreadable }),
+        Err(_) => emit(&Event::Refused {
+            reason: Refusal::Unreadable,
+        }),
     }
 }
 
@@ -149,7 +157,10 @@ mod sandbox {
     #[cfg(unix)]
     fn unix(limits: &Limits) {
         fn set(resource: i64, value: u64) {
-            let limit = libc::rlimit { rlim_cur: value as libc::rlim_t, rlim_max: value as libc::rlim_t };
+            let limit = libc::rlimit {
+                rlim_cur: value as libc::rlim_t,
+                rlim_max: value as libc::rlim_t,
+            };
             // SAFETY: setrlimit reads a fully initialised struct.
             unsafe { libc::setrlimit(resource as _, &limit) };
         }
@@ -181,7 +192,9 @@ mod sandbox {
 
     #[cfg(windows)]
     fn windows() {
-        use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX};
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
+        };
         // No crash dialog; the job object the app assigned does the rest.
         // SAFETY: SetErrorMode takes flags only.
         unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };

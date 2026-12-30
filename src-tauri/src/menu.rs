@@ -12,7 +12,13 @@ use tauri_plugin_opener::OpenerExt;
 const EXPORT_MARKDOWN_ID: &str = "file.export-markdown";
 
 fn export_markdown_item(app: &AppHandle) -> Result<MenuItem<Wry>, tauri::Error> {
-    MenuItem::with_id(app, EXPORT_MARKDOWN_ID, "Export as Markdown\u{2026}", false, None::<&str>)
+    MenuItem::with_id(
+        app,
+        EXPORT_MARKDOWN_ID,
+        "Export as Markdown\u{2026}",
+        false,
+        None::<&str>,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -1034,7 +1040,10 @@ mod tests {
 
     #[test]
     fn export_as_markdown_is_a_reader_command_that_starts_disabled_without_a_shortcut() {
-        assert_eq!(reader_command(EXPORT_MARKDOWN_ID), Some("file.export-markdown"));
+        assert_eq!(
+            reader_command(EXPORT_MARKDOWN_ID),
+            Some("file.export-markdown")
+        );
         assert!(!initially_enabled(EXPORT_MARKDOWN_ID));
         // The three older File items keep their own menu events.
         for id in ["open", "save", "save-as", "print"] {

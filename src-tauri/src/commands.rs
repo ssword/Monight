@@ -989,8 +989,14 @@ pub struct MarkdownDestinations {
 
 impl MarkdownDestinations {
     fn authorize(&self, path: PathBuf) -> Result<String, String> {
-        let token = format!("markdown-{}", self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        self.chosen.lock().map_err(|e| e.to_string())?.insert(token.clone(), path);
+        let token = format!(
+            "markdown-{}",
+            self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.chosen
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(token.clone(), path);
         Ok(token)
     }
 
@@ -1027,15 +1033,26 @@ pub async fn choose_markdown_destination(
     })
     .await
     .map_err(|e| e.to_string())?;
-    let Some(file) = selected else { return Ok(None) };
+    let Some(file) = selected else {
+        return Ok(None);
+    };
     let mut path = file.into_path().map_err(|e| e.to_string())?;
-    if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("md")) {
+    if path
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("md"))
+    {
         let mut name = path.as_os_str().to_owned();
         name.push(".md");
         path = PathBuf::from(name);
     }
-    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Some(MarkdownDestination { token: destinations.authorize(path)?, file_name }))
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Some(MarkdownDestination {
+        token: destinations.authorize(path)?,
+        file_name,
+    }))
 }
 
 #[command]
@@ -1058,7 +1075,9 @@ pub async fn markdown_rendition(
     pages: Option<Vec<u32>>,
 ) -> Result<crate::markdown_rendition::Rendition, crate::markdown_rendition::ConvertError> {
     require_main_reader(&window).map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
-    let source = writer.source(&source_token).map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(crate::markdown_rendition::ConvertError::Unavailable)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::markdown_rendition::Converter::beside_executable()?.convert(
             &source.bytes,
@@ -1082,8 +1101,12 @@ pub async fn export_markdown(
 ) -> Result<crate::markdown_rendition::ExportOutcome, crate::markdown_rendition::ConvertError> {
     use crate::markdown_rendition::ConvertError;
     require_main_reader(&window).map_err(ConvertError::Unavailable)?;
-    let source = writer.source(&source_token).map_err(ConvertError::Unavailable)?;
-    let destination = destinations.take(&destination_token).map_err(ConvertError::Unavailable)?;
+    let source = writer
+        .source(&source_token)
+        .map_err(ConvertError::Unavailable)?;
+    let destination = destinations
+        .take(&destination_token)
+        .map_err(ConvertError::Unavailable)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::markdown_rendition::Converter::beside_executable()?.export(
             &source.bytes,
