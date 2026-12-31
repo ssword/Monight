@@ -3,6 +3,10 @@ import type { RenditionActivity } from '../reader/rendition-coordinator';
 
 export const pagesLabel = (count: number): string => `${count} ${count === 1 ? 'page' : 'pages'}`;
 
+/** The native converter's refusal, for saying it before the converter is asked. */
+export const COPY_PROHIBITED_NOTICE =
+  "This PDF prohibits copying its text, so it can't be converted to Markdown.";
+
 /** What to tell a reader who asks for a conversion while one is running. */
 export function busyNotice(activity: RenditionActivity): string {
   return activity.status === 'running' && activity.kind === 'convert'

@@ -9,7 +9,12 @@ import type { DispatchReaderActionOutcome } from '../reader/reader-actions';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
 import type { MarkdownExportChoice } from './dialogs';
 import type { ConversionRecord } from './markdown-conversion-status';
-import { busyNotice, pagesLabel, problemsSummary } from './markdown-notices';
+import {
+  busyNotice,
+  COPY_PROHIBITED_NOTICE,
+  pagesLabel,
+  problemsSummary,
+} from './markdown-notices';
 import type { PagesToCheck } from './pages-to-check';
 
 export interface RangeRequest {
@@ -48,6 +53,8 @@ export interface MarkdownExportFlowOptions {
   readonly showPagesToCheck: (list: PagesToCheck) => void;
   /** Tells Convert All Pages which pages an export could not convert. */
   readonly record?: (filePath: string, record: ConversionRecord) => void;
+  /** True when the active Document is already known to prohibit copying its text. */
+  readonly copyProhibited?: () => boolean;
 }
 
 const summary = (outcome: MarkdownExportOutcome): string =>
@@ -63,11 +70,17 @@ export function createMarkdownExportFlow({
   notify,
   showPagesToCheck,
   record,
+  copyProhibited,
 }: MarkdownExportFlowOptions): { start(): Promise<void> } {
   return {
     async start() {
       const target = activeDocument();
       if (!target) return;
+      // Say so before the reader chooses anything. When it isn't known, the export asks.
+      if (copyProhibited?.()) {
+        notify(COPY_PROHIBITED_NOTICE, 'error');
+        return;
+      }
       const baseName = target.title.replace(/\.pdf$/i, '');
       let version: string | null = null;
       const started = coordinator.start<MarkdownExportOutcome | null>({

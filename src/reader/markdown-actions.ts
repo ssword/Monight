@@ -65,11 +65,12 @@ export async function convertSavedDocument(
 
 /**
  * Asks where to save, then writes the saved Document's Markdown Rendition there. It never
- * changes settled state or the PDF. Null when the reader cancels the save dialog or the
- * Document is no longer current (a destination chosen just before that is released);
- * rejects with a MarkdownConversionError when conversion or the write fails, or with code
- * 'cancelled' when `signal` aborts during conversion. `onProgress` is first called with 0
- * once conversion starts, after the save dialog.
+ * changes settled state or the PDF. Null when the reader cancels the save dialog, or when
+ * `signal` aborts or the Document is no longer current before conversion starts (no new
+ * dialog then opens, and a destination chosen just before that is released); rejects with a
+ * MarkdownConversionError when conversion or the write fails, or with code 'cancelled' when
+ * `signal` aborts during conversion. `onProgress` is first called with 0 once conversion
+ * starts, after the save dialog.
  */
 export async function exportSavedDocument(
   { runtime, converter, cancelled }: MarkdownTarget,
@@ -87,6 +88,8 @@ export async function exportSavedDocument(
         await converter.checkSource(sourceToken, password ? { password } : {});
         break;
       } catch (error) {
+        // Stopped meanwhile: there is nothing left to ask for or to report.
+        if (stopped()) return null;
         const code = error instanceof MarkdownConversionError ? error.code : null;
         if (
           !request.requestPassword ||
@@ -101,8 +104,8 @@ export async function exportSavedDocument(
         if (entered === null || stopped()) return null;
         password = entered;
       }
-      if (stopped()) return null;
     }
+    if (stopped()) return null;
     // Stopping (or quitting) must not wait for a dialog the reader has left open.
     const stoppedByDialog = Symbol('stopped');
     const destination = await awaitAbortableWork<MarkdownExportDestination | null | symbol>(
