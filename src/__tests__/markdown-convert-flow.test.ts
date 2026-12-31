@@ -72,7 +72,15 @@ describe('Convert All Pages to Markdown', () => {
     await running;
     expect(notices).toEqual([['Converted 5 pages to Markdown.', 'info']]);
     // An empty list takes down the Document's older one.
-    expect(checks).toMatchObject([{ filePath: '/docs/report.pdf', failed: [], lowConfidence: [] }]);
+    expect(checks).toEqual([
+      {
+        filePath: '/docs/report.pdf',
+        title: 'report.pdf',
+        failed: [],
+        lowConfidence: [],
+        madeFile: false,
+      },
+    ]);
     expect(records).toEqual([
       [
         '/docs/report.pdf',

@@ -18,6 +18,20 @@ export interface PagesToCheck {
   readonly madeFile?: boolean;
 }
 
+/**
+ * What a finished conversion job shows. Show it even when it names no page: that takes down the
+ * Document's older list, which is no longer true.
+ */
+export function pagesToCheckAfter(
+  { filePath, title }: Pick<PagesToCheck, 'filePath' | 'title'>,
+  outcome: {
+    readonly notConverted: readonly number[];
+    readonly lowConfidence: readonly number[];
+  },
+): PagesToCheck {
+  return { filePath, title, failed: outcome.notConverted, lowConfidence: outcome.lowConfidence };
+}
+
 export interface PagesToCheckOptions {
   readonly goTo: (filePath: string, page: number) => void;
   /** Where focus goes when the card is dismissed while focus is inside it. */

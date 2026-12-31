@@ -12,7 +12,7 @@ import type { DispatchReaderActionOutcome } from '../reader/reader-actions';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
 import type { ConversionRecord } from './markdown-conversion-status';
 import { busyNotice, pagesLabel, problemsSummary } from './markdown-notices';
-import type { PagesToCheck } from './pages-to-check';
+import { type PagesToCheck, pagesToCheckAfter } from './pages-to-check';
 
 export interface MarkdownConvertFlowOptions {
   readonly coordinator: RenditionCoordinator;
@@ -107,20 +107,13 @@ export function createMarkdownConvertFlow({
         if (code === 'crashed' || code === 'timedOut') recordStopped(target.filePath);
         notify(failure(result.error), 'error');
       } else if (result.value) {
-        const { notConverted, notStored, lowConfidence } = result.value;
+        const { notConverted, notStored } = result.value;
         if (version) {
           record(target.filePath, { version, notConverted, notStored, wholeDocument: true });
         }
         // Storing is all this command is for, so falling short of it is an error.
         notify(summary(result.value), notStored.length > 0 ? 'error' : 'info');
-        // Also when empty: it takes down this Document's older list, which is no longer true.
-        showPagesToCheck({
-          filePath: target.filePath,
-          title: target.title,
-          failed: notConverted,
-          lowConfidence,
-          madeFile: false,
-        });
+        showPagesToCheck({ ...pagesToCheckAfter(target, result.value), madeFile: false });
       }
     },
   };
