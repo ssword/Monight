@@ -1,19 +1,33 @@
 name: CI
 
+# Changes to documentation alone run nothing, neither as a pull request nor once merged. One
+# other changed file runs everything, and so do the documents that the tests read, which are
+# listed last because the last pattern that matches a file decides. Keep both lists the same.
 on:
   push:
     branches:
       - master
       - develop
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!.out-of-scope/**'
+      - 'README.md'
+      - 'docs/release-candidate-fixtures.md'
+      - 'docs/release-candidate-test-runbook.md'
   pull_request:
     branches:
       - master
       - develop
-    # Skip pull requests that change only documentation. One other changed file runs everything.
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - '.out-of-scope/**'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!.out-of-scope/**'
+      - 'README.md'
+      - 'docs/release-candidate-fixtures.md'
+      - 'docs/release-candidate-test-runbook.md'
 
 permissions:
   contents: read
