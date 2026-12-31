@@ -215,6 +215,26 @@ describe('whether there are pages left to convert', () => {
     expect(asked).toEqual(['/a.pdf']);
   });
 
+  it('knows a copy restriction only for the saved version it was answered about', async () => {
+    const { status, documents, show, settle } = setup();
+    documents.set('/a.pdf', {
+      version: '1:0',
+      missing: new MarkdownConversionError('copyProhibited', 'no'),
+    });
+    show('/a.pdf');
+    expect(status.copyProhibited()).toBe(false);
+    await settle();
+    expect(status.copyProhibited()).toBe(true);
+    show('/b.pdf');
+    expect(status.copyProhibited()).toBe(false);
+    show(null);
+    expect(status.copyProhibited()).toBe(false);
+
+    documents.set('/a.pdf', { version: '1:1', missing: [1] });
+    show('/a.pdf');
+    expect(status.copyProhibited()).toBe(false);
+  });
+
   /** A check of /a.pdf that answers only when told to, with /b.pdf already converted. */
   function closingMidCheck() {
     const coordinator = createRenditionCoordinator();

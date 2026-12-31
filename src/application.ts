@@ -435,6 +435,7 @@ const exportAsMarkdown = createMarkdownExportFlow({
   notify: showToast,
   showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
   record: (filePath, result) => conversionStatus.record(filePath, result),
+  copyProhibited: () => conversionStatus.copyProhibited(),
 });
 
 /** Tools ▸ Convert All Pages to Markdown. */

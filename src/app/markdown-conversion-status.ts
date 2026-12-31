@@ -43,6 +43,11 @@ export interface MarkdownConversionStatusOptions {
 export interface MarkdownConversionStatus {
   /** For the active Document. */
   current(): ConversionStatus;
+  /**
+   * Whether the active Document's saved file, as it is now, is known to prohibit copying.
+   * Unlike `current`, never an answer about an earlier version.
+   */
+  copyProhibited(): boolean;
   /** Call whenever the active Document or its saved file may have changed. Cheap. */
   update(): void;
   /** What a finished job showed. */
@@ -182,6 +187,12 @@ export function createMarkdownConversionStatus({
       return missing.every((page) => entry.failed.has(page))
         ? { status: 'retry', pages: missing.length }
         : { status: 'remaining' };
+    },
+    copyProhibited() {
+      const document = activeDocument();
+      const entry = document && entries.get(document.filePath);
+      if (!entry?.answer || entry.version !== document?.version) return false;
+      return 'refused' in entry.answer && entry.answer.refused === 'copyProhibited';
     },
     update,
     record(filePath, { version, notConverted, wholeDocument }) {

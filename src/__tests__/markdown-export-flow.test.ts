@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createMarkdownConversionStatus } from '../app/markdown-conversion-status';
 import { createMarkdownExportFlow } from '../app/markdown-export-flow';
 import { MarkdownConversionError, type MarkdownExportOutcome } from '../reader/markdown-rendition';
 import { createRenditionCoordinator } from '../reader/rendition-coordinator';
@@ -334,5 +335,70 @@ describe('Export as Markdown flow', () => {
     expect(exportCalls[0]?.options).not.toHaveProperty('recognizeAll');
     exportCalls[0]?.reject(new Error('stop'));
     await running;
+  });
+});
+
+describe('Export as Markdown on a Document whose copy permission has been asked about', () => {
+  /** The flow as the application wires it: told what Convert All Pages found out. */
+  async function afterAsking(answer: number[] | MarkdownConversionError) {
+    vi.useFakeTimers();
+    const coordinator = createRenditionCoordinator();
+    const status = createMarkdownConversionStatus({
+      coordinator,
+      activeDocument: () => ({
+        filePath: '/a.pdf',
+        version: '1:0',
+        missingPages: async () => {
+          if (answer instanceof Error) throw answer;
+          return { pageCount: 3, missingPages: answer };
+        },
+      }),
+      onChange: () => undefined,
+    });
+    status.update();
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.useRealTimers();
+    const requestRange = vi.fn(async () => null);
+    const requestPassword = vi.fn(async () => null);
+    const dispatch = vi.fn();
+    const notices: [string, string][] = [];
+    const flow = createMarkdownExportFlow({
+      coordinator,
+      activeDocument: () => ({ filePath: '/a.pdf', title: 'a.pdf', pageCount: 3 }),
+      query: () => ({}),
+      dispatch,
+      requestRange,
+      requestPassword,
+      notify: (message, kind) => notices.push([message, kind]),
+      showPagesToCheck: () => undefined,
+      copyProhibited: () => status.copyProhibited(),
+    });
+    await flow.start();
+    return { requestRange, requestPassword, dispatch, notices };
+  }
+
+  it('explains a known restriction and asks for nothing', async () => {
+    const { requestRange, requestPassword, dispatch, notices } = await afterAsking(
+      new MarkdownConversionError('copyProhibited', 'no'),
+    );
+    expect(notices).toEqual([
+      ["This PDF prohibits copying its text, so it can't be converted to Markdown.", 'error'],
+    ]);
+    expect(requestRange).not.toHaveBeenCalled();
+    expect(requestPassword).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  // Signed and read-only Documents refuse edits, not copying, so the native side reports
+  // their pages; a password-protected one is refused storage until its password is entered.
+  it.each([
+    ['a signed Document with pages left', [1, 2, 3]],
+    ['a read-only Document already converted', []],
+    ['a password-protected Document', new MarkdownConversionError('passwordRequired', 'no')],
+    ['a Document nothing is known about', new MarkdownConversionError('crashed', 'no')],
+  ])('asks for the page range of %s', async (_name, answer) => {
+    const { requestRange, notices } = await afterAsking(answer);
+    expect(requestRange).toHaveBeenCalledOnce();
+    expect(notices).toEqual([]);
   });
 });
