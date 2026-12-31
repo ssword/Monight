@@ -28,6 +28,8 @@ export interface ConversionRecord {
   /** The saved file's version the job converted. */
   readonly version: string;
   readonly notConverted: readonly number[];
+  /** Pages that converted but were not stored: still missing, though nothing failed on them. */
+  readonly notStored?: readonly number[];
   /** False when only some pages were asked for, as in an export of a range. */
   readonly wholeDocument: boolean;
 }
@@ -195,12 +197,12 @@ export function createMarkdownConversionStatus({
       return 'refused' in entry.answer && entry.answer.refused === 'copyProhibited';
     },
     update,
-    record(filePath, { version, notConverted, wholeDocument }) {
+    record(filePath, { version, notConverted, notStored = [], wholeDocument }) {
       const entry = entryFor(filePath);
       if (wholeDocument) {
         entry.failed = new Set(notConverted);
-        // Every page was asked for, so what was not converted is what is missing.
-        entry.answer = { missing: [...notConverted] };
+        // Every page was asked for, so these are what is missing.
+        entry.answer = { missing: [...notConverted, ...notStored] };
         entry.version = version;
         entry.fresh = true;
         entry.stamp += 1;

@@ -15,7 +15,7 @@ import {
   pagesLabel,
   problemsSummary,
 } from './markdown-notices';
-import type { PagesToCheck } from './pages-to-check';
+import { type PagesToCheck, pagesToCheckAfter } from './pages-to-check';
 
 export interface RangeRequest {
   readonly pageCount: number;
@@ -137,13 +137,7 @@ export function createMarkdownExportFlow({
             record?.(target.filePath, { version, notConverted, wholeDocument: false });
           }
           notify(summary(result.value), 'info');
-          // Also when empty: it takes down this Document's older list, which is no longer true.
-          showPagesToCheck({
-            filePath: target.filePath,
-            title: target.title,
-            failed: result.value.notConverted,
-            lowConfidence: result.value.lowConfidence,
-          });
+          showPagesToCheck(pagesToCheckAfter(target, result.value));
         }
       } else if (result.status === 'cancelled') {
         notify('Export cancelled. No file was saved.', 'info');

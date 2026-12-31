@@ -40,6 +40,7 @@ function fakeConverter(overrides: Partial<MarkdownConverter> = {}): MarkdownConv
       pageCount: 2,
       convertedPages: 1,
       notConverted: [],
+      notStored: [2],
       lowConfidence: [],
     })),
     convertAutomatically: vi.fn(async () => ({ waitingForPower: false })),
@@ -460,6 +461,7 @@ describe('Document Query: converting the remaining pages', () => {
     });
     await expect(convertMarkdown(reader, { pages: [2] })).resolves.toMatchObject({
       convertedPages: 1,
+      notStored: [2],
     });
 
     expect(converter.missingPages).toHaveBeenCalledWith('saved-file-token');

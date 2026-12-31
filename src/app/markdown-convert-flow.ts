@@ -1,7 +1,7 @@
 /**
  * Tools ▸ Convert All Pages to Markdown, as a job for the Rendition coordinator: convert and
  * store whatever remains of the active Document, with progress, and say how it went. No file
- * is made. Finished pages are stored as they arrive, so stopping loses none.
+ * is made. Pages are stored as they arrive, so stopping loses none of those stored.
  */
 import type { DocumentQuery } from '../reader/document-queries';
 import type {
@@ -12,7 +12,7 @@ import type { DispatchReaderActionOutcome } from '../reader/reader-actions';
 import type { RenditionCoordinator } from '../reader/rendition-coordinator';
 import type { ConversionRecord } from './markdown-conversion-status';
 import { busyNotice, pagesLabel, problemsSummary } from './markdown-notices';
-import type { PagesToCheck } from './pages-to-check';
+import { type PagesToCheck, pagesToCheckAfter } from './pages-to-check';
 
 export interface MarkdownConvertFlowOptions {
   readonly coordinator: RenditionCoordinator;
@@ -31,10 +31,13 @@ export interface MarkdownConvertFlowOptions {
   readonly recordStopped: (filePath: string) => void;
 }
 
-const KEPT = 'Finished pages are kept.';
+const KEPT = 'Pages already stored are kept.';
 
 function summary(outcome: MarkdownConversionOutcome): string {
-  const { pageCount, convertedPages, notConverted, lowConfidence } = outcome;
+  const { pageCount, convertedPages, notConverted, notStored, lowConfidence } = outcome;
+  if (notStored.length > 0) {
+    return `Converted ${pagesLabel(convertedPages)} to Markdown, but the text of ${pagesLabel(notStored.length)} couldn’t be stored. You can run Convert All Pages to Markdown again.${problemsSummary(outcome)}`;
+  }
   if (convertedPages === 0 && notConverted.length === 0 && lowConfidence.length === 0) {
     return `All ${pagesLabel(pageCount)} are already converted.`;
   }
@@ -104,19 +107,13 @@ export function createMarkdownConvertFlow({
         if (code === 'crashed' || code === 'timedOut') recordStopped(target.filePath);
         notify(failure(result.error), 'error');
       } else if (result.value) {
-        const { notConverted, lowConfidence } = result.value;
+        const { notConverted, notStored } = result.value;
         if (version) {
-          record(target.filePath, { version, notConverted, wholeDocument: true });
+          record(target.filePath, { version, notConverted, notStored, wholeDocument: true });
         }
-        notify(summary(result.value), 'info');
-        // Also when empty: it takes down this Document's older list, which is no longer true.
-        showPagesToCheck({
-          filePath: target.filePath,
-          title: target.title,
-          failed: notConverted,
-          lowConfidence,
-          madeFile: false,
-        });
+        // Storing is all this command is for, so falling short of it is an error.
+        notify(summary(result.value), notStored.length > 0 ? 'error' : 'info');
+        showPagesToCheck({ ...pagesToCheckAfter(target, result.value), madeFile: false });
       }
     },
   };

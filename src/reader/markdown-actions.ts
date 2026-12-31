@@ -59,6 +59,7 @@ export async function convertSavedDocument(
   return {
     ...outcome,
     notConverted: [...outcome.notConverted],
+    notStored: [...outcome.notStored],
     lowConfidence: [...outcome.lowConfidence],
   };
 }

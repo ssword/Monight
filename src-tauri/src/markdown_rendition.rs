@@ -291,6 +291,9 @@ pub struct StoredPages {
     /// Pages converted by this request; the rest of those asked for were stored already.
     pub converted_pages: u32,
     pub not_converted: Vec<u32>,
+    /// Pages of those asked for that converted but are still missing from the store: they
+    /// could not be written, or cannot be matched to their content.
+    pub not_stored: Vec<u32>,
     pub low_confidence: Vec<u32>,
     /// An automatic run on battery left pages that need OCR for when power returns.
     #[serde(skip)]
@@ -711,7 +714,19 @@ impl Converter {
         interrupt: &dyn Fn() -> bool,
     ) -> Result<StoredPages, ConvertError> {
         let rendition = self.convert_until(pdf, pages, limits, control, interrupt)?;
+        // Writing to the store never fails a conversion, so what it holds is asked for afresh.
+        // When even that fails, nothing is claimed to be stored.
+        let converted: Vec<u32> = rendition
+            .pages
+            .iter()
+            .filter(|p| p.status == PageStatus::Converted)
+            .map(|p| p.page)
+            .collect();
+        let not_stored = self
+            .missing_pages(pdf, Some(&converted), control)
+            .map_or(converted, |missing| missing.pages);
         Ok(StoredPages {
+            not_stored,
             page_count: rendition.page_count,
             converted_pages: rendition.converted_pages,
             not_converted: rendition.not_converted_pages(),
@@ -766,6 +781,7 @@ impl Converter {
             page_count,
             converted_pages: 0,
             not_converted: Vec::new(),
+            not_stored: Vec::new(),
             low_confidence: Vec::new(),
             waiting_for_power: false,
         };
