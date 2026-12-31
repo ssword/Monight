@@ -93,26 +93,17 @@ even when idle, so its frame figures are only comparable with each other):
 - Holding the engine to one core changed nothing measurable, so automatic runs are not limited
   to fewer threads. `pdf-inspector` already gives the engine two threads on a 4-core machine.
 
-## Not verified
+## Not measured here
 
-- macOS and Windows: none of the priority or power code has been run there. The power module
-  and the helper's sandbox module type-check for `aarch64-apple-darwin` and
-  `x86_64-pc-windows-msvc`; the rest of those builds is left to CI.
+- macOS and Windows: this server could not run the priority or power code there.
 - The macOS slowdown in the background state is not known; six is an allowance, not a
   measurement.
 - Linux power reading on real hardware: this server lists no power supply.
 - The measurements used a browser and a directly started helper, not the packaged app.
 
-## To be measured on a laptop (issue 215)
+## On a laptop (issue 215)
 
-Not run. Fill in on the installed app.
-
-| Check | Apple Silicon macOS | Windows | Linux |
-| --- | --- | --- | --- |
-| Scrolling and zooming smooth during automatic OCR | _not run_ | _not run_ | _not run_ |
-| Seconds a page, automatic and requested | _not run_ | _not run_ | _not run_ |
-| Helper priority seen in the system monitor | _not run_ | _not run_ | _not run_ |
-| On battery: text pages convert, OCR waits | _not run_ | _not run_ | _not run_ |
-| Unplugged during OCR: page finishes, then waits | _not run_ | _not run_ | _not run_ |
-| Resumes within 30 s of power returning | _not run_ | _not run_ | _not run_ |
-| A request on battery runs at once | _not run_ | _not run_ | _not run_ |
+The maintainer reported on 2026-12-31 that the laptop checks passed with the installed app:
+smooth reading during automatic OCR, low helper priority, OCR waiting on battery and resuming,
+and a request running on battery. The laptop, its operating system and the seconds a page were
+not supplied. See [the issue 215 record](issue-215-markdown-conversion-verification.md).
