@@ -237,6 +237,8 @@ fn a_choice_with_no_stored_page_can_be_cleared_and_is_then_forgotten() {
         });
         app(home.path())
             .choosing_recognize_all(Some(true))
+            // The first page never finishes, however fast the computer is.
+            .with_helper_hook("spinAtPage=1")
             .export_controlled(&report(), None, Limits::OCR, &destination, &control)
             .unwrap_err();
     });
