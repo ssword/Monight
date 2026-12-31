@@ -214,4 +214,84 @@ describe('whether there are pages left to convert', () => {
     await settle();
     expect(asked).toEqual(['/a.pdf']);
   });
+
+  /** A check of /a.pdf that answers only when told to, with /b.pdf already converted. */
+  function closingMidCheck() {
+    const coordinator = createRenditionCoordinator();
+    let answer = () => {};
+    let active: string | null = '/a.pdf';
+    const asked: string[] = [];
+    const changes = vi.fn();
+    const status = createMarkdownConversionStatus({
+      coordinator,
+      activeDocument: () => {
+        const filePath = active;
+        if (!filePath) return null;
+        return {
+          filePath,
+          version: '1:0',
+          missingPages: () => {
+            asked.push(filePath);
+            if (filePath === '/b.pdf') return Promise.resolve({ pageCount: 3, missingPages: [] });
+            // Null is what a Document that closed meanwhile answers.
+            return new Promise<null>((resolve) => {
+              answer = () => resolve(null);
+            });
+          },
+        };
+      },
+      onChange: changes,
+      settleMs: 1000,
+    });
+    const show = (filePath: string | null) => {
+      active = filePath;
+      status.update();
+    };
+    return { status, asked, changes, show, answer: () => answer() };
+  }
+
+  it('asks about the Document that became active while a closed one was being asked', async () => {
+    const { status, asked, changes, show, answer } = closingMidCheck();
+    show('/a.pdf');
+    await vi.advanceTimersByTimeAsync(1000);
+    status.documentsChanged(['/b.pdf']);
+    show('/b.pdf');
+    answer();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(asked).toEqual(['/a.pdf', '/b.pdf']);
+    expect(status.current()).toEqual({ status: 'complete' });
+    expect(changes).toHaveBeenCalled();
+  });
+
+  it('asks again about a Document closed and reopened while it was being asked', async () => {
+    const { status, asked, show, answer } = closingMidCheck();
+    show('/a.pdf');
+    await vi.advanceTimersByTimeAsync(1000);
+    status.documentsChanged([]);
+    show('/a.pdf');
+    status.documentsChanged(['/a.pdf']);
+    answer();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(asked).toEqual(['/a.pdf', '/a.pdf']);
+  });
+
+  it('asks nothing more once the last Document closed mid-check', async () => {
+    const { status, asked, show, answer } = closingMidCheck();
+    show('/a.pdf');
+    await vi.advanceTimersByTimeAsync(1000);
+    status.documentsChanged([]);
+    show(null);
+    answer();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(asked).toEqual(['/a.pdf']);
+  });
+
+  it('does not keep asking a Document that answers null while still active', async () => {
+    const { asked, show, answer } = closingMidCheck();
+    show('/a.pdf');
+    await vi.advanceTimersByTimeAsync(1000);
+    answer();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(asked).toEqual(['/a.pdf']);
+  });
 });

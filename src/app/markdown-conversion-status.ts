@@ -132,7 +132,16 @@ export function createMarkdownConversionStatus({
       else delete entry.answer;
       onChange();
     }
-    if (!closed) update();
+    // A closed Document leaves whichever is active now to be asked about. If that is still
+    // the one that just answered nothing, asking again would only do the same.
+    const active = activeDocument();
+    const unanswerable =
+      closed &&
+      entries.get(document.filePath) === entry &&
+      entry.stamp === stamp &&
+      active?.filePath === document.filePath &&
+      active.version === document.version;
+    if (!unanswerable) update();
   };
 
   const update = (): void => {
