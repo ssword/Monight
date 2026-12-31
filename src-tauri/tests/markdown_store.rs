@@ -1507,6 +1507,7 @@ fn an_empty_or_missing_store_uses_nothing() {
     let home = tempfile::tempdir().unwrap();
     let usage = store_of(home.path()).usage();
     assert_eq!((usage.documents, usage.bytes), (0, 0));
+    assert!(!usage.clearable);
 }
 
 #[test]
@@ -1517,6 +1518,7 @@ fn usage_counts_each_document_once_and_its_size() {
     let usage = store_of(home.path()).usage();
     assert_eq!(usage.documents, 1);
     assert_eq!(usage.bytes, size_of_files(home.path()));
+    assert!(usage.clearable);
 
     convert(&converter, &native("original"), None);
     assert_eq!(store_of(home.path()).usage().documents, 2);
@@ -1547,6 +1549,37 @@ fn a_document_with_no_stored_pages_is_not_counted() {
     store.remember_document(&"a".repeat(64), 5, &[]);
     let usage = store.usage();
     assert_eq!((usage.documents, usage.bytes), (0, 0));
+    assert!(usage.clearable);
+}
+
+#[test]
+fn every_kind_of_record_can_be_cleared_when_no_page_is_stored() {
+    let document = "a".repeat(64);
+    let other = "c".repeat(64);
+    let kinds: [&dyn Fn(&Store); 4] = [
+        &|store| store.set_recognize_all(&document, true).unwrap(),
+        &|store| store.set_recognize_all(&document, false).unwrap(),
+        &|store| store.note_failed_page(&document, "converter", &other),
+        &|store| store.note_gave_up(&document, "converter", &other),
+    ];
+    for record in kinds {
+        let home = tempfile::tempdir().unwrap();
+        let store = store_of(home.path());
+        record(&store);
+        assert!(store.usage().clearable);
+        store.clear().unwrap();
+        assert_eq!(store.usage(), Default::default());
+    }
+}
+
+#[test]
+fn a_store_holding_only_the_expiry_marker_has_nothing_to_clear() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("store")).unwrap();
+    let store = store_of(home.path());
+    store.expire_at(std::time::SystemTime::now());
+    assert!(!store_files(home.path()).is_empty());
+    assert!(!store.usage().clearable);
 }
 
 #[test]

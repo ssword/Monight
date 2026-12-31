@@ -211,25 +211,45 @@ fn an_encrypted_document_that_opens_without_a_password_remembers_like_any_other(
     assert!(remembered(home.path(), &encrypted("")));
 }
 
-/// Settings counts stored pages, so a choice alone is "Nothing is stored"; Clear forgets it.
+/// Cancelled while the first page is being recognized: the choice is kept and no page is, so
+/// Settings counts nothing and yet has something to clear.
 #[test]
-fn a_choice_with_no_stored_page_counts_as_nothing_and_clearing_forgets_it() {
+fn a_choice_with_no_stored_page_can_be_cleared_and_is_then_forgotten() {
     let home = tempfile::tempdir().unwrap();
-    let token = CancelToken::default();
-    token.cancel();
     let store = Store::open(home.path().join("store"));
-    // Remembered before any page arrived, as when the reader cancels during the first one.
     let document = app(home.path())
         .convert(&report(), Some(&[]), Limits::OCR)
         .unwrap()
         .document
         .unwrap();
-    store.set_recognize_all(&document, true).unwrap();
-    let usage = store.usage();
-    assert_eq!((usage.documents, usage.bytes), (0, 0));
-    assert!(remembered(home.path(), &report()));
     store.clear().unwrap();
+    let token = CancelToken::default();
+    let control = Control::new(token.clone());
+    let destination = markdown_destination(&home.path().join("out.md")).unwrap();
+    std::thread::scope(|scope| {
+        // Cancels as soon as the choice is on disk, which is before any page is converted.
+        scope.spawn(|| {
+            let started = std::time::Instant::now();
+            while !store.recognize_all(&document) && started.elapsed().as_secs() < 60 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            token.cancel();
+        });
+        app(home.path())
+            .choosing_recognize_all(Some(true))
+            .export_controlled(&report(), None, Limits::OCR, &destination, &control)
+            .unwrap_err();
+    });
+    assert!(remembered(home.path(), &report()));
+    let usage = store.usage();
+    assert_eq!((usage.documents, usage.bytes), (0, 0), "a page was stored");
+    assert!(usage.clearable);
+
+    store.clear().unwrap();
+
+    assert!(!store.usage().clearable);
     assert!(!remembered(home.path(), &report()));
+    assert_eq!(sources(&read(home.path(), &report())), AUTOMATIC);
 }
 
 /// The report with something more painted on one page: an edit of that page alone.
