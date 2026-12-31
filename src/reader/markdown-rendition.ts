@@ -118,6 +118,8 @@ export interface MarkdownConversionOutcome {
   /** Pages converted by this request; the rest of those asked for were stored already. */
   readonly convertedPages: number;
   readonly notConverted: readonly number[];
+  /** Pages asked for that converted but are still missing from the store. */
+  readonly notStored: readonly number[];
   readonly lowConfidence: readonly number[];
 }
 

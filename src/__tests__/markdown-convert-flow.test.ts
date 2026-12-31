@@ -48,6 +48,7 @@ const outcome = (
   pageCount: 12,
   convertedPages: 12,
   notConverted: [],
+  notStored: [],
   lowConfidence: [],
   ...overrides,
 });
@@ -73,7 +74,10 @@ describe('Convert All Pages to Markdown', () => {
     // An empty list takes down the Document's older one.
     expect(checks).toMatchObject([{ filePath: '/docs/report.pdf', failed: [], lowConfidence: [] }]);
     expect(records).toEqual([
-      ['/docs/report.pdf', { version: '1:0', notConverted: [], wholeDocument: true }],
+      [
+        '/docs/report.pdf',
+        { version: '1:0', notConverted: [], notStored: [], wholeDocument: true },
+      ],
     ]);
   });
 
@@ -106,19 +110,53 @@ describe('Convert All Pages to Markdown', () => {
     ]);
   });
 
-  it('keeps finished pages when cancelled, and says so', async () => {
+  it.each([
+    [
+      [3],
+      'Converted 12 pages to Markdown, but the text of 1 page couldn’t be stored. You can run Convert All Pages to Markdown again.',
+    ],
+    [
+      [1, 3],
+      'Converted 12 pages to Markdown, but the text of 2 pages couldn’t be stored. You can run Convert All Pages to Markdown again.',
+    ],
+  ])('says when converted pages were not stored (%#)', async (notStored, message) => {
+    const { flow, calls, notices, checks } = setup();
+    const running = flow.start();
+    await settle();
+    calls[0]?.resolve(outcome({ notStored }));
+    await running;
+    expect(notices).toEqual([[message, 'error']]);
+    // They converted, so they are not pages to check.
+    expect(checks).toMatchObject([{ failed: [], lowConfidence: [] }]);
+  });
+
+  it('records pages that were not stored as missing, apart from those that failed', async () => {
+    const { flow, calls, records } = setup();
+    const running = flow.start();
+    await settle();
+    calls[0]?.resolve(outcome({ convertedPages: 11, notConverted: [4], notStored: [9, 2] }));
+    await running;
+    expect(records).toEqual([
+      [
+        '/docs/report.pdf',
+        { version: '1:0', notConverted: [4], notStored: [9, 2], wholeDocument: true },
+      ],
+    ]);
+  });
+
+  it('says which pages are kept when cancelled', async () => {
     const { flow, coordinator, notices } = setup();
     const running = flow.start();
     await settle();
     await coordinator.cancel();
     await running;
-    expect(notices).toEqual([['Conversion cancelled. Finished pages are kept.', 'info']]);
+    expect(notices).toEqual([['Conversion cancelled. Pages already stored are kept.', 'info']]);
   });
 
   it.each([
     [
       new MarkdownConversionError('crashed', 'The converter stopped unexpectedly.'),
-      'The converter stopped unexpectedly. Finished pages are kept.',
+      'The converter stopped unexpectedly. Pages already stored are kept.',
     ],
     [
       new MarkdownConversionError('copyProhibited', 'This PDF prohibits copying its text.'),

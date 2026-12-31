@@ -187,6 +187,40 @@ describe('whether there are pages left to convert', () => {
     expect(status.current()).toEqual({ status: 'remaining' });
   });
 
+  it('keeps the command available while converted pages are not stored', async () => {
+    const { status, documents, show, settle, job } = setup();
+    show('/a.pdf');
+    await settle();
+    status.record('/a.pdf', {
+      version: '1:0',
+      notConverted: [],
+      notStored: [1, 3],
+      wholeDocument: true,
+    });
+    expect(status.current()).toEqual({ status: 'remaining' });
+
+    // As a fresh question about the same pages finds.
+    documents.set('/a.pdf', { version: '1:0', missing: [1, 3] });
+    await job('/a.pdf');
+    status.update();
+    await settle();
+    expect(status.current()).toEqual({ status: 'remaining' });
+  });
+
+  it('counts pages that were not stored as missing, not as failed', async () => {
+    const { status, show, settle } = setup();
+    show('/a.pdf');
+    await settle();
+    status.record('/a.pdf', {
+      version: '1:0',
+      notConverted: [2],
+      notStored: [3],
+      wholeDocument: true,
+    });
+    // Page 3 converted, so a retry of failures alone is not all that is left.
+    expect(status.current()).toEqual({ status: 'remaining' });
+  });
+
   it('offers a retry after a run that crashed on what was left', async () => {
     const { status, documents, show, settle, job } = setup();
     show('/a.pdf');
