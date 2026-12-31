@@ -254,6 +254,7 @@ describe('Reader Actions: exporting the Markdown Rendition', () => {
     });
     const reader = await openReader(converter);
     const pending = exportMarkdown(reader, { fileName: 'report.md' });
+    await vi.waitFor(() => expect(converter.chooseDestination).toHaveBeenCalled());
     await reader.dispatch({ type: 'removeDocument', filePath: DOCUMENT.filePath });
     choose(destination);
 
