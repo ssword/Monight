@@ -128,6 +128,9 @@ pub struct Usage {
     pub documents: u64,
     /// Everything the store holds on disk. Nothing, when no page is stored.
     pub bytes: u64,
+    /// Clearing would remove something: a stored page, or a Document's record with its
+    /// remembered choice or noted failures, which can be all there is.
+    pub clearable: bool,
 }
 
 impl Store {
@@ -452,7 +455,10 @@ impl Store {
             }
         }
         if contents.is_empty() {
-            return Usage::default();
+            return Usage {
+                clearable: !records.is_empty(),
+                ..Usage::default()
+            };
         }
         // Newest first: a record is a version of a Document already counted when most of its
         // stored pages are the same pages.
@@ -480,6 +486,7 @@ impl Store {
         Usage {
             documents: counted.len() as u64,
             bytes,
+            clearable: true,
         }
     }
 

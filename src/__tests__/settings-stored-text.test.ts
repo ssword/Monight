@@ -33,6 +33,7 @@ vi.mock('@tauri-apps/plugin-store', () => ({
 interface Stored {
   documents: number;
   bytes: number;
+  clearable: boolean;
 }
 
 /** What the native side holds, as the Settings window can see it: totals, and clear. */
@@ -45,7 +46,7 @@ function nativeStore(initial: Stored) {
     }
     if (command === 'clear_stored_text') {
       if (state.clearFails) throw 'The folder is busy';
-      state.usage = { documents: 0, bytes: 0 };
+      state.usage = { documents: 0, bytes: 0, clearable: false };
       return undefined;
     }
     throw new Error(`Settings must not call ${command}`);
@@ -79,18 +80,26 @@ afterEach(() => {
 });
 
 it.each([
-  ['MacIntel', { documents: 132, bytes: 14_000_000 }, '14 MB for 132 Documents'],
-  ['Win32', { documents: 132, bytes: 14 * 1024 * 1024 }, '14 MB for 132 Documents'],
-  ['MacIntel', { documents: 1, bytes: 1_500_000 }, '1.5 MB for 1 Document'],
-  ['MacIntel', { documents: 1, bytes: 1 }, '1 byte for 1 Document'],
-  ['MacIntel', { documents: 2, bytes: 512 }, '512 bytes for 2 Documents'],
-  ['Win32', { documents: 3, bytes: 1023 }, '1,023 bytes for 3 Documents'],
-  ['MacIntel', { documents: 3, bytes: 999 }, '999 bytes for 3 Documents'],
-  ['MacIntel', { documents: 3, bytes: 999_999 }, '1 MB for 3 Documents'],
-  ['MacIntel', { documents: 3, bytes: 1_000 }, '1 KB for 3 Documents'],
-  ['Linux x86_64', { documents: 3, bytes: 1_000 }, '1 kB for 3 Documents'],
-  ['MacIntel', { documents: 1200, bytes: 3_400_000_000 }, '3.4 GB for 1,200 Documents'],
-  ['MacIntel', { documents: 0, bytes: 40_000 }, '40 KB of stored text'],
+  ['MacIntel', { documents: 132, bytes: 14_000_000, clearable: true }, '14 MB for 132 Documents'],
+  [
+    'Win32',
+    { documents: 132, bytes: 14 * 1024 * 1024, clearable: true },
+    '14 MB for 132 Documents',
+  ],
+  ['MacIntel', { documents: 1, bytes: 1_500_000, clearable: true }, '1.5 MB for 1 Document'],
+  ['MacIntel', { documents: 1, bytes: 1, clearable: true }, '1 byte for 1 Document'],
+  ['MacIntel', { documents: 2, bytes: 512, clearable: true }, '512 bytes for 2 Documents'],
+  ['Win32', { documents: 3, bytes: 1023, clearable: true }, '1,023 bytes for 3 Documents'],
+  ['MacIntel', { documents: 3, bytes: 999, clearable: true }, '999 bytes for 3 Documents'],
+  ['MacIntel', { documents: 3, bytes: 999_999, clearable: true }, '1 MB for 3 Documents'],
+  ['MacIntel', { documents: 3, bytes: 1_000, clearable: true }, '1 KB for 3 Documents'],
+  ['Linux x86_64', { documents: 3, bytes: 1_000, clearable: true }, '1 kB for 3 Documents'],
+  [
+    'MacIntel',
+    { documents: 1200, bytes: 3_400_000_000, clearable: true },
+    '3.4 GB for 1,200 Documents',
+  ],
+  ['MacIntel', { documents: 0, bytes: 40_000, clearable: true }, '40 KB of stored text'],
 ])('shows %s totals %j as "%s"', async (platform, usage, expected) => {
   nativeStore(usage);
   await openSettings(platform);
@@ -98,7 +107,7 @@ it.each([
 });
 
 it('says plainly that nothing is stored, and has nothing to clear', async () => {
-  nativeStore({ documents: 0, bytes: 0 });
+  nativeStore({ documents: 0, bytes: 0, clearable: false });
   await openSettings();
   await summaryReads('Nothing is stored.');
   expect(clearButton().getAttribute('aria-disabled')).toBe('true');
@@ -107,8 +116,32 @@ it('says plainly that nothing is stored, and has nothing to clear', async () => 
   expect(dialog().open).toBe(false);
 });
 
+it('offers to clear what it remembers when no converted text is stored', async () => {
+  nativeStore({ documents: 0, bytes: 0, clearable: true });
+  await openSettings();
+  await summaryReads(
+    'No converted text is stored. Monight still keeps notes about some Documents.',
+  );
+  expect(clearButton().getAttribute('aria-disabled')).toBe('false');
+  clearButton().click();
+  await vi.waitFor(() => expect(dialog().open).toBe(true));
+  const message = dialog().querySelector('[data-confirmation-message]')?.textContent ?? '';
+  // True whether or not there is any text, and whatever was noted.
+  expect(message).toMatch(/^Delete any text Monight has converted/);
+  expect(message).toMatch(/Recognize all pages with OCR/);
+  expect(message).toMatch(/which pages could not be converted/);
+  expect(message).toMatch(/PDFs are not changed/);
+  dialog()
+    .querySelector('form')
+    ?.dispatchEvent(new Event('submit', { cancelable: true }));
+  await summaryReads('Nothing is stored.');
+  expect(invokeMock).toHaveBeenCalledWith('clear_stored_text');
+  expect(clearButton().getAttribute('aria-disabled')).toBe('true');
+  expect(clearButton().disabled).toBe(false);
+});
+
 it('asks first, says what else is forgotten, and clears nothing when cancelled', async () => {
-  const store = nativeStore({ documents: 4, bytes: 2_000_000 });
+  const store = nativeStore({ documents: 4, bytes: 2_000_000, clearable: true });
   await openSettings();
   await summaryReads('2 MB for 4 Documents');
   clearButton().click();
@@ -124,7 +157,7 @@ it('asks first, says what else is forgotten, and clears nothing when cancelled',
 });
 
 it('clears after confirmation and updates the summary', async () => {
-  nativeStore({ documents: 4, bytes: 2_000_000 });
+  nativeStore({ documents: 4, bytes: 2_000_000, clearable: true });
   await openSettings();
   await summaryReads('2 MB for 4 Documents');
   clearButton().click();
@@ -139,7 +172,7 @@ it('clears after confirmation and updates the summary', async () => {
 });
 
 it('reports a failed clear and keeps what the store still holds', async () => {
-  const store = nativeStore({ documents: 4, bytes: 2_000_000 });
+  const store = nativeStore({ documents: 4, bytes: 2_000_000, clearable: true });
   store.clearFails = true;
   await openSettings();
   await summaryReads('2 MB for 4 Documents');
@@ -158,7 +191,7 @@ it('reports a failed clear and keeps what the store still holds', async () => {
 });
 
 it('says so when the totals cannot be read, and does not offer to clear blindly', async () => {
-  const store = nativeStore({ documents: 4, bytes: 2_000_000 });
+  const store = nativeStore({ documents: 4, bytes: 2_000_000, clearable: true });
   store.usageFails = true;
   await openSettings();
   await summaryReads('The size of the stored text could not be read.');
@@ -166,16 +199,16 @@ it('says so when the totals cannot be read, and does not offer to clear blindly'
 });
 
 it('refreshes the totals when the window is shown again, as conversions go on in the reader', async () => {
-  const store = nativeStore({ documents: 1, bytes: 1_000_000 });
+  const store = nativeStore({ documents: 1, bytes: 1_000_000, clearable: true });
   await openSettings();
   await summaryReads('1 MB for 1 Document');
-  store.usage = { documents: 2, bytes: 3_000_000 };
+  store.usage = { documents: 2, bytes: 3_000_000, clearable: true };
   window.dispatchEvent(new Event('focus'));
   await summaryReads('3 MB for 2 Documents');
 });
 
 it('exposes the summary to screen readers and names the button', async () => {
-  nativeStore({ documents: 4, bytes: 2_000_000 });
+  nativeStore({ documents: 4, bytes: 2_000_000, clearable: true });
   await openSettings();
   const region = document.getElementById('stored-text-summary');
   expect(region?.getAttribute('aria-live')).toBe('polite');

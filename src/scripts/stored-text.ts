@@ -6,6 +6,8 @@ import { isMacPlatform } from '../lib/platform';
 export interface StoredTextUsage {
   documents: number;
   bytes: number;
+  /** Clearing would remove something, which can be so with no page stored. */
+  clearable: boolean;
 }
 
 const UNITS = ['kilobyte', 'megabyte', 'gigabyte', 'terabyte'] as const;
@@ -49,8 +51,12 @@ export function formatStoredSize(bytes: number): string {
   return isMacPlatform() || isWindowsPlatform() ? text.replace(/\bkB\b/, 'KB') : text;
 }
 
-export function describeStoredText({ documents, bytes }: StoredTextUsage): string {
-  if (bytes <= 0 && documents <= 0) return 'Nothing is stored.';
+export function describeStoredText({ documents, bytes, clearable }: StoredTextUsage): string {
+  if (bytes <= 0 && documents <= 0) {
+    return clearable
+      ? 'No converted text is stored. Monight still keeps notes about some Documents.'
+      : 'Nothing is stored.';
+  }
   const size = formatStoredSize(bytes);
   if (documents <= 0) return `${size} of stored text`;
   const count = new Intl.NumberFormat(userLocale()).format(documents);
@@ -77,7 +83,7 @@ export function setupStoredText(): () => Promise<void> {
       if (request !== latest) return;
       summary.textContent = describeStoredText(usage);
       // Not `disabled`: focus stays on the button, which the reader just used.
-      button.setAttribute('aria-disabled', String(usage.bytes <= 0 && usage.documents <= 0));
+      button.setAttribute('aria-disabled', String(!usage.clearable));
     } catch {
       if (request !== latest) return;
       summary.textContent = 'The size of the stored text could not be read.';
@@ -90,7 +96,7 @@ export function setupStoredText(): () => Promise<void> {
     const confirmed = await requestConfirmation({
       title: 'Clear stored text?',
       message:
-        'Delete the text Monight has converted from your Documents? This also forgets any "Recognize all pages with OCR" choices. Pages are converted again when needed, and recognizing a scan can take a while. Your PDFs are not changed.',
+        'Delete any text Monight has converted from your Documents? This also forgets any "Recognize all pages with OCR" choices and which pages could not be converted. Pages are converted again when needed, and recognizing a scan can take a while. Your PDFs are not changed.',
       confirmLabel: 'Clear stored text',
     });
     if (!confirmed) return;
