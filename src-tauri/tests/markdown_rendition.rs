@@ -746,6 +746,35 @@ mod destinations {
         assert!(markdown_destination(&folder.path().join("taken.md")).is_err());
     }
 
+    #[test]
+    fn a_pdf_named_md_is_not_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("report.md");
+        let pdf = fixture("markdown/mixed-report.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let error = markdown_destination(&path).unwrap_err();
+        assert!(error.contains("report.md is a PDF"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), pdf);
+    }
+
+    #[test]
+    fn a_pdf_put_in_place_of_the_chosen_file_during_the_conversion_is_not_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("report.md");
+        std::fs::write(&path, "old").unwrap();
+        let destination = markdown_destination(&path).unwrap();
+        let pdf = fixture("markdown/mixed-report.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let error = export_to(&destination).unwrap_err();
+        assert_eq!(error.code(), "writeFailed");
+        assert_eq!(std::fs::read(&path).unwrap(), pdf);
+        assert_eq!(
+            std::fs::read_dir(folder.path()).unwrap().count(),
+            1,
+            "no staged file left"
+        );
+    }
+
     #[cfg(unix)]
     mod unix {
         use super::*;
@@ -802,6 +831,44 @@ mod destinations {
             assert!(std::fs::read_to_string(&target)
                 .unwrap()
                 .contains("<!-- Page 1 -->"));
+        }
+
+        #[test]
+        fn a_link_to_a_pdf_is_refused_and_the_pdf_stays_byte_for_byte_the_same() {
+            for name in ["original.pdf", "ORIGINAL.PDF"] {
+                let folder = tempfile::tempdir().unwrap();
+                let original = folder.path().join(name);
+                let bytes = fixture("markdown/mixed-report.pdf");
+                std::fs::write(&original, &bytes).unwrap();
+                let link = folder.path().join("export.md");
+                // A link to a link, as a relative path, resolves to the PDF all the same.
+                std::os::unix::fs::symlink(name, folder.path().join("between")).unwrap();
+                std::os::unix::fs::symlink("between", &link).unwrap();
+
+                let error = markdown_destination(&link).unwrap_err();
+                assert!(
+                    error.contains(&format!("export.md is a link to the PDF {name}")),
+                    "{error}"
+                );
+                assert!(error.contains("Choose a different name"), "{error}");
+                assert_eq!(std::fs::read(&original).unwrap(), bytes);
+                assert_eq!(
+                    std::fs::read_dir(folder.path()).unwrap().count(),
+                    3,
+                    "no staged file left"
+                );
+            }
+        }
+
+        #[test]
+        fn a_link_to_a_file_named_pdf_is_refused_whatever_it_holds() {
+            let folder = tempfile::tempdir().unwrap();
+            let original = folder.path().join("original.pdf");
+            std::fs::write(&original, "sentinel").unwrap();
+            let link = folder.path().join("export.md");
+            std::os::unix::fs::symlink(&original, &link).unwrap();
+            assert!(markdown_destination(&link).is_err());
+            assert_eq!(std::fs::read_to_string(&original).unwrap(), "sentinel");
         }
 
         #[test]

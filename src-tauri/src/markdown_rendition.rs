@@ -17,7 +17,7 @@ pub use crate::markdown_store::Store;
 use crate::power::PowerSource;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -1553,7 +1553,8 @@ impl Destination {
 /// The dialog confirms replacing only the exact path it returns. A name typed without `.md`
 /// gets the extension added afterwards, so if that name is already taken the reader never
 /// agreed to replace it and the export is refused. A symbolic link the reader chose
-/// resolves to its target, as Save As does for PDFs.
+/// resolves to its target, as Save As does for PDFs. An export never replaces a PDF, the
+/// exported one or any other, however its name leads there.
 pub fn markdown_destination(chosen: &Path) -> Result<Destination, String> {
     let name = chosen
         .file_name()
@@ -1581,6 +1582,17 @@ pub fn markdown_destination(chosen: &Path) -> Result<Destination, String> {
             if !resolved.metadata().map_err(|e| e.to_string())?.is_file() {
                 return Err(format!("{shown} is not a file that can be replaced."));
             }
+            if is_pdf(&resolved) {
+                let target = resolved.file_name().unwrap_or_default().to_string_lossy();
+                let what = if candidate.is_symlink() {
+                    format!("{shown} is a link to the PDF {target}")
+                } else {
+                    format!("{shown} is a PDF")
+                };
+                return Err(format!(
+                    "{what}, which the export would replace. Choose a different name."
+                ));
+            }
             Ok(Destination {
                 path: resolved,
                 replaces: true,
@@ -1600,6 +1612,16 @@ pub fn markdown_destination(chosen: &Path) -> Result<Destination, String> {
         }
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Every Document Monight opens is named `.pdf`; one renamed since is known by its first bytes.
+fn is_pdf(path: &Path) -> bool {
+    const HEADER: &[u8] = b"%PDF-";
+    let mut start = [0; HEADER.len()];
+    crate::is_supported_extension(path)
+        || std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut start))
+            .is_ok_and(|()| start == HEADER)
 }
 
 /// Stages beside the destination, then publishes. A failure leaves no partial file. A new
@@ -1623,6 +1645,10 @@ fn write_atomic(
             }
             Ok(meta) if meta.permissions().readonly() => {
                 return Err(fail(&"the file is read-only"));
+            }
+            // Replaced since the dialog: a conversion can take long.
+            Ok(_) if is_pdf(path) => {
+                return Err(fail(&"the destination is now a PDF"));
             }
             Ok(meta) => Some(meta.permissions()),
             // Gone since the dialog: create it, never replace something else.
