@@ -20,14 +20,15 @@ jobs:
         include:
           - platform: macos
             os: macos-15
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            build_args: --bundles app,dmg --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin
+            build_args: --bundles app,dmg --target aarch64-apple-darwin
           - platform: windows
             os: windows-latest
             rust_targets: ""
             build_args: --bundles nsis,msi
           - platform: linux
-            os: ubuntu-latest
+            # Pinned like release.yml: built on a newer glibc, the converter helper would not start on 24.04.
+            os: ubuntu-24.04
             rust_targets: ""
             build_args: --bundles deb,rpm,appimage
     steps:
@@ -46,10 +47,16 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get install --no-install-recommends --yes rpm
 
+      - name: Fetch the OCR runtime files
+        uses: ./.github/actions/fetch-ocr-runtime
+
       - name: Build release-profile bundles
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: npm run tauri build -- ${{ matrix.build_args }}
+
+      - name: Check that the packaged converter can recognize a scan
+        run: node scripts/check-packaged-converter.mjs ${{ matrix.platform }}
 
       - name: Stage bundles and write manifest
         id: metadata

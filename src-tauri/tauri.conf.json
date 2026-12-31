@@ -52,6 +52,7 @@
         "mimeType": "application/pdf"
       }
     ],
+    "resources": ["licenses/*", "ocr-runtime"],
     "targets": ["deb", "rpm", "appimage", "dmg", "nsis", "msi"]
   }
 }

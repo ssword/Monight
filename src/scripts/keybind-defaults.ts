@@ -93,6 +93,9 @@ export const KEYBIND_ACTIONS: Readonly<Record<string, KeybindAction>> = {
   NextTab: { displayName: 'Next Tab', action: 'nextTab' },
   PreviousTab: { displayName: 'Previous Tab', action: 'previousTab' },
   Print: { displayName: 'Print', action: 'print' },
+  // No default shortcut: the reader may assign one in Settings.
+  ExportMarkdown: readerCommand('Export as Markdown…', 'file.export-markdown'),
+  ConvertMarkdown: readerCommand('Convert All Pages to Markdown', 'tools.convert-markdown'),
   Find: { displayName: 'Find in Document', action: 'find' },
   FindNext: readerCommand('Find Next', 'edit.find-next'),
   FindPrevious: readerCommand('Find Previous', 'edit.find-previous'),

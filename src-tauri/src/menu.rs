@@ -7,6 +7,20 @@ use tauri::{
 // Import for opening URLs in browser
 use tauri_plugin_opener::OpenerExt;
 
+/// A Reader Command (`file.` prefix): disabled until the WebView reports state, and
+/// without an accelerator until the reader assigns one in Settings.
+const EXPORT_MARKDOWN_ID: &str = "file.export-markdown";
+
+fn export_markdown_item(app: &AppHandle) -> Result<MenuItem<Wry>, tauri::Error> {
+    MenuItem::with_id(
+        app,
+        EXPORT_MARKDOWN_ID,
+        "Export as Markdown\u{2026}",
+        false,
+        None::<&str>,
+    )
+}
+
 #[cfg(target_os = "macos")]
 fn build_file_menu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
     Submenu::with_items(
@@ -24,6 +38,7 @@ fn build_file_menu(app: &AppHandle) -> Result<Submenu<Wry>, tauri::Error> {
                 Some("CmdOrCtrl+Shift+S"),
             )?,
             &MenuItem::with_id(app, "print", "Print", true, Some("CmdOrCtrl+P"))?,
+            &export_markdown_item(app)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(app, Some("Close"))?,
         ],
@@ -51,6 +66,7 @@ fn build_file_menu_with_settings(
                 Some("CmdOrCtrl+Shift+S"),
             )?,
             &MenuItem::with_id(app, "print", "Print", true, Some("CmdOrCtrl+P"))?,
+            &export_markdown_item(app)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(
                 app,
@@ -233,6 +249,7 @@ const TOOLS_MENU: &[ReaderMenuEntry] = &[
     check("tools.text-selection", "Text Selection"),
     command("tools.magnifier", "Show Magnifier"),
     command("tools.bookmark", "Add Bookmark"),
+    command("tools.convert-markdown", "Convert All Pages to Markdown"),
     Listed {
         id: "tools.annotate",
         text: "Annotate",
@@ -243,7 +260,7 @@ const TOOLS_MENU: &[ReaderMenuEntry] = &[
 const READER_MENUS: [&[ReaderMenuEntry]; 4] = [EDIT_MENU, VIEW_MENU, GO_MENU, TOOLS_MENU];
 
 /// Reader Commands (GLOSSARY.md) are forwarded to the WebView, which owns reader state.
-const READER_COMMAND_PREFIXES: [&str; 5] = ["edit.", "view.", "go.", "tools.", "window."];
+const READER_COMMAND_PREFIXES: [&str; 6] = ["file.", "edit.", "view.", "go.", "tools.", "window."];
 
 fn reader_command(event_id: &str) -> Option<&str> {
     READER_COMMAND_PREFIXES
@@ -925,6 +942,7 @@ mod tests {
                 "Text Selection",
                 "Show Magnifier",
                 "Add Bookmark",
+                "Convert All Pages to Markdown",
                 "Annotate",
                 "[section]"
             ]
@@ -1023,6 +1041,28 @@ mod tests {
     }
 
     #[test]
+    fn export_as_markdown_is_a_reader_command_that_starts_disabled_without_a_shortcut() {
+        assert_eq!(
+            reader_command(EXPORT_MARKDOWN_ID),
+            Some("file.export-markdown")
+        );
+        assert!(!initially_enabled(EXPORT_MARKDOWN_ID));
+        // The three older File items keep their own menu events.
+        for id in ["open", "save", "save-as", "print"] {
+            assert_eq!(reader_command(id), None);
+        }
+    }
+
+    #[test]
+    fn convert_all_pages_is_a_reader_command_that_starts_disabled() {
+        assert_eq!(
+            reader_command("tools.convert-markdown"),
+            Some("tools.convert-markdown")
+        );
+        assert!(!initially_enabled("tools.convert-markdown"));
+    }
+
+    #[test]
     fn window_tab_items_are_forwarded_as_reader_commands() {
         assert_eq!(
             reader_command(WINDOW_PREVIOUS_TAB),
@@ -1116,7 +1156,7 @@ mod tests {
         // Rust cannot see PAGE_ROTATION_VERIFIED: TypeScript fills the section
         // only once Page Rotation is verified, so the menu has no Rotate item
         // until then.
-        assert_eq!(section_start("tools.rotate"), Some(4));
+        assert_eq!(section_start("tools.rotate"), Some(5));
         assert_eq!(section_start("tools.annotate"), None);
         assert_eq!(section_start("tools.text-selection"), None);
         let items: Vec<ListedMenuItem> = serde_json::from_value(serde_json::json!([

@@ -7,6 +7,7 @@ import '../styles/dialogs.css';
 import { sameChord } from './accelerators';
 import { KeybindEditor } from './keybind-editor';
 import { type MoonightSettings, normalizeAnnotationDisplayName, SettingsManager } from './settings';
+import { setupStoredText } from './stored-text';
 
 // Initialize settings manager
 const settingsManager = new SettingsManager('settings');
@@ -60,6 +61,10 @@ async function loadSettings(): Promise<void> {
   ) as HTMLInputElement;
   if (restorePreviousSession)
     restorePreviousSession.checked = currentSettings.general.restorePreviousSession;
+
+  const convertAutomatically = document.getElementById('convertAutomatically') as HTMLInputElement;
+  if (convertAutomatically)
+    convertAutomatically.checked = currentSettings.general.convertAutomatically;
 
   const defaultContinuousScroll = document.getElementById(
     'defaultContinuousScroll',
@@ -136,6 +141,13 @@ function setupSettingListeners(): void {
     await notifyMainSettingsChanged();
   });
 
+  const convertAutomatically = document.getElementById('convertAutomatically') as HTMLInputElement;
+  convertAutomatically?.addEventListener('change', async () => {
+    currentSettings.general.convertAutomatically = convertAutomatically.checked;
+    await settingsManager.set('general', currentSettings.general);
+    await notifyMainSettingsChanged();
+  });
+
   const defaultContinuousScroll = document.getElementById(
     'defaultContinuousScroll',
   ) as HTMLInputElement;
@@ -177,6 +189,8 @@ function setupSettingListeners(): void {
       await emit('clear-reading-history');
     }
   });
+
+  setupStoredText();
 
   // Reset settings button
   const resetButton = document.getElementById('reset-settings');

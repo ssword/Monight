@@ -14,14 +14,20 @@ mod commands;
 mod document_intake;
 #[cfg(test)]
 mod external_reader_contract;
+mod markdown_commands;
+pub mod markdown_protocol;
+pub mod markdown_rendition;
+pub mod markdown_store;
 mod menu;
+pub mod ocr_runtime;
 #[cfg(target_os = "macos")]
 mod pdf_print;
+pub mod power;
 #[cfg(target_os = "macos")]
 mod print_panel;
 // Used by the macOS print view; plain geometry, so its tests run everywhere.
 mod pdf_replace;
-mod pdf_save;
+pub mod pdf_save;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod print_layout;
 mod recovery_drafts;
@@ -325,6 +331,9 @@ pub fn run() {
         .manage(document_intake::DocumentIntake::default())
         .manage(pdf_save::PdfSave::default())
         .manage(recovery_drafts::RecoveryDrafts::default())
+        .manage(markdown_commands::MarkdownDestinations::default())
+        .manage(markdown_commands::MarkdownConversions::default())
+        .manage(markdown_rendition::FingerprintCache::default())
         .invoke_handler(tauri::generate_handler![
             commands::inspect_recovery_draft,
             commands::read_recovery_draft,
@@ -350,6 +359,20 @@ pub fn run() {
             menu::set_menu_item_states,
             menu::set_menu_submenu_items,
             commands::print_pdf,
+            markdown_commands::choose_markdown_destination,
+            markdown_commands::release_markdown_destination,
+            markdown_commands::markdown_rendition,
+            markdown_commands::stored_text_usage,
+            markdown_commands::clear_stored_text,
+            markdown_commands::export_markdown,
+            markdown_commands::check_markdown_source,
+            markdown_commands::cancel_markdown_conversion,
+            markdown_commands::markdown_missing_pages,
+            markdown_commands::markdown_recognize_all,
+            markdown_commands::convert_markdown_pages,
+            markdown_commands::convert_markdown_automatically,
+            markdown_commands::pause_markdown_conversion,
+            markdown_commands::computer_on_battery,
             commands::fit_main_window_for_pdf,
             commands::set_window_chrome,
             commands::actual_size_zoom,
@@ -377,6 +400,7 @@ pub fn run() {
             }
 
             let app_handle = app.handle();
+            markdown_commands::expire_stored_text_later(app_handle);
 
             #[cfg(target_os = "macos")]
             smart_zoom::install(app_handle);
@@ -418,6 +442,11 @@ pub fn run() {
                 || api.prevent_exit(),
                 || request_application_quit(app),
             );
+        }
+        // No helper outlives the app and no export leaves a partial file behind.
+        tauri::RunEvent::Exit => {
+            app.state::<markdown_commands::MarkdownConversions>()
+                .cancel_all_and_wait(std::time::Duration::from_secs(2));
         }
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         tauri::RunEvent::Opened { urls } => {

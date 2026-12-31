@@ -13,6 +13,7 @@ import {
 } from './app/chrome-preferences';
 import {
   requestConfirmation,
+  requestMarkdownExportRange,
   requestPageNumber,
   requestPdfPassword,
   requestPdfSaveFailure,
@@ -33,12 +34,16 @@ import {
 import { createHighlightButton, type HighlightButton } from './app/highlight-button';
 import { registerKeybindActions, toggleWindowFullScreen } from './app/keybinds';
 import { createMagnifier, type Magnifier } from './app/magnifier';
+import { createMarkdownConversionStatus } from './app/markdown-conversion-status';
+import { createMarkdownConvertFlow } from './app/markdown-convert-flow';
+import { createMarkdownExportFlow } from './app/markdown-export-flow';
 import {
   createMarkupToolbar,
   leaveMarkupToolOnEscape,
   type MarkupToolbar,
 } from './app/markup-toolbar';
 import { createNativeMenuSync, createReaderMenu } from './app/native-menu';
+import { mountPagesToCheck, type PagesToCheck } from './app/pages-to-check';
 import { createPersistenceCoordinator } from './app/persistence-coordinator';
 import { PresentationController } from './app/presentation-controller';
 import {
@@ -47,6 +52,7 @@ import {
   runReaderCommand,
 } from './app/reader-commands';
 import { createReaderSidebar, type ReaderSidebar } from './app/reader-sidebar';
+import { mountRenditionProgress } from './app/rendition-progress';
 import { createRotateButton, type RotateButton } from './app/rotate-button';
 import { NO_ITEM_STEPPING } from './app/sidebar-item-stepping';
 import { restoreReadingSessionAtStartup } from './app/startup-restoration';
@@ -94,6 +100,7 @@ import {
   type ReadingSessionStorage,
 } from './reader/reading-session-store';
 import { loadRecentDocuments, type RecentDocumentAuthority } from './reader/recent-documents';
+import { createRenditionCoordinator } from './reader/rendition-coordinator';
 import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from './scripts/filters';
 import { KeybindManager } from './scripts/keybind-manager';
 import { type MoonightSettings, SettingsManager } from './scripts/settings';
@@ -106,6 +113,7 @@ interface AppInfo {
 }
 
 export interface ApplicationModules {
+  markdownConverter?: import('./reader/markdown-rendition').MarkdownConverter;
   pdfSaveAdapter?: import('./reader/native-pdf-editing').NativePdfSaveAdapter;
   recoveryDraftAdapter?: import('./reader/recovery-drafts').RecoveryDraftAdapter;
   browserPrintAdapter: typeof import('./app/browser-print-adapter').browserPrintAdapter;
@@ -227,6 +235,8 @@ const readerMenuState = (): ReaderCommandStateInput => {
       (bookmarks?.has(activeDocument.filePath, live?.currentPage ?? 0) ?? false),
     magnifierVisible: magnifier?.visible() ?? false,
     textSelected: documentWorkspace?.hasTextSelection() ?? false,
+    renditionBusy: renditions.activity().status === 'running',
+    markdownConversion: conversionStatus.current(),
     keybinds: activeKeybinds,
   };
 };
@@ -238,6 +248,8 @@ const readerMenu = createReaderMenu({
   context: () => readerCommandContext,
 });
 const syncReaderMenu = (): void => {
+  conversionStatus.update();
+  offerAutomaticConversion();
   void readerMenu.sync();
 };
 
@@ -302,6 +314,8 @@ const dispatchReaderActionOutcome = async (action: ReaderAction, options?: Reade
   const saving = action.type === 'saveDocument' || action.type === 'saveDocumentAs';
   const query = saving ? actions.query(action.filePath) : null;
   const outcome = await actions.dispatch(action, options);
+  // A save changes the saved file without necessarily changing anything else.
+  if (saving) syncReaderMenu();
   if (saving && query?.isCurrent() && outcome.status === 'failure') {
     const title =
       actions.snapshot().documents.find((item) => item.filePath === query.filePath)?.title ?? 'PDF';
@@ -393,6 +407,68 @@ const goToPage = async (page: number, options?: ReaderActionOptions): Promise<vo
   const outcome = await dispatchReaderActionOutcome({ type: 'goToPage', page }, options);
   if (outcome?.status === 'failure') throw outcome.error;
 };
+
+/** The one place Markdown conversion work is scheduled, cancelled and reported. */
+const renditions = createRenditionCoordinator();
+
+/** The list of pages to check after an export; mounted once the page exists. */
+let pagesToCheck: ReturnType<typeof mountPagesToCheck> = null;
+
+const activeConvertible = () => {
+  const document = activeSessionDocument(readerActions?.snapshot());
+  if (!document) return null;
+  return {
+    filePath: document.filePath,
+    title: document.title,
+    pageCount: documentWorkspace?.documentPageState(document.filePath)?.pageCount ?? 0,
+  };
+};
+
+/** File ▸ Export as Markdown…: choose pages and a file, then convert with progress. */
+const exportAsMarkdown = createMarkdownExportFlow({
+  coordinator: renditions,
+  activeDocument: activeConvertible,
+  query: (filePath) => readerActions?.query(filePath),
+  dispatch: (action) => dispatchReaderActionOutcome(action),
+  requestRange: (request) => requestMarkdownExportRange(request),
+  requestPassword: ({ fileName, reason, signal }) => requestPdfPassword(fileName, reason, signal),
+  notify: showToast,
+  showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
+  record: (filePath, result) => conversionStatus.record(filePath, result),
+  copyProhibited: () => conversionStatus.copyProhibited(),
+});
+
+/** Tools ▸ Convert All Pages to Markdown. */
+const convertToMarkdown = createMarkdownConvertFlow({
+  coordinator: renditions,
+  activeDocument: activeConvertible,
+  query: (filePath) => readerActions?.query(filePath),
+  dispatch: (action) => dispatchReaderActionOutcome(action),
+  notify: showToast,
+  showPagesToCheck: (list: PagesToCheck) => pagesToCheck?.show(list),
+  record: (filePath, result) => conversionStatus.record(filePath, result),
+  recordStopped: (filePath) => conversionStatus.recordStopped(filePath),
+});
+
+/** Whether that command has anything left to do for the active Document. */
+const conversionStatus = createMarkdownConversionStatus({
+  coordinator: renditions,
+  activeDocument: () => {
+    const filePath = readerActions?.snapshot().activeDocumentPath;
+    const query = filePath ? readerActions?.query(filePath) : null;
+    const version = query?.savedVersion();
+    if (!filePath || !query || !version) return null;
+    return { filePath, version, missingPages: () => query.missingMarkdownPages() };
+  },
+  onChange: () => syncReaderMenu(),
+});
+
+/** Tells the Rendition coordinator which Document is being read; it decides what to do. */
+const offerAutomaticConversion = (): void => {
+  renditions.automatic.setActiveDocument(readerActions?.automaticConversionSource() ?? null);
+};
+// Its pages may be stored now.
+renditions.automatic.onRunEnded((filePath) => conversionStatus.invalidate(filePath));
 
 const dispatchReaderAction = async (action: ReaderAction): Promise<void> => {
   const outcome = await dispatchReaderActionOutcome(action);
@@ -544,6 +620,8 @@ const restoreStartupReadingSession = async (
       await applyWindowAfterOpen();
       await presentSurface('reader');
       await getCurrentWebviewWindow().setFocus();
+      // A restored Document is already in the session, so opening it may announce nothing.
+      syncReaderMenu();
     },
     pruneDocument: async (filePath) => {
       const outcome = await readerActions?.dispatch({ type: 'removeDocument', filePath });
@@ -552,6 +630,7 @@ const restoreStartupReadingSession = async (
     reportFailure: (message) => showToast(message, 'error'),
   });
   reportDocumentIntakeOutcomes(result.explicitRequestResult);
+  syncReaderMenu();
   const documentCount = readerActions?.snapshot().documents.length ?? 0;
   const hasDocument = documentCount > 0;
   showTabBar(documentCount);
@@ -697,6 +776,8 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     },
     canShutdown: () => readerActions?.isShutdownPrepared() ?? true,
     flush: async () => {
+      // Quitting stops a running export, so no partial file is left behind.
+      await renditions.cancelAll();
       await documentIntake?.quiesce();
       // Chrome preferences are best-effort and never hold up quitting.
       await chromePreferences?.flush().catch(() => undefined);
@@ -741,6 +822,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
     settingsManager = new SettingsManager();
     const settings = await settingsManager.load();
     currentSettings = settings;
+    renditions.automatic.setEnabled(settings.general.convertAutomatically);
     recentDocumentAuthority = await loadRecentDocuments(
       modules.createRecentDocumentStorage(settingsManager),
       {
@@ -867,6 +949,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       },
       externalLinkAdapter: modules.externalLinkAdapter,
       printAdapter: modules.browserPrintAdapter,
+      markdownConverter: modules.markdownConverter,
       pdfSaveAdapter: modules.pdfSaveAdapter,
       recoveryDraftAdapter: modules.recoveryDraftAdapter,
       chooseUnsavedDocument: requestUnsavedDocument,
@@ -908,7 +991,26 @@ export async function initializeApplication(modules: ApplicationModules): Promis
       setActiveTool: (toolId) => documentWorkspace?.setActiveAnnotationTool(toolId),
       presentationActive: () => presentationController?.isActive() ?? false,
     });
+    renditions.subscribe(() => syncReaderMenu());
+    mountRenditionProgress({
+      coordinator: renditions,
+      restoreFocus: () => document.getElementById('pdf-container')?.focus({ preventScroll: true }),
+    });
+    pagesToCheck = mountPagesToCheck({
+      goTo: (filePath, page) => {
+        const active = activeSessionDocument(readerActions?.snapshot());
+        if (active?.filePath !== filePath) {
+          showToast('Switch to that Document to go to its pages.', 'info');
+          return;
+        }
+        void dispatchReaderAction({ type: 'goToPage', page, recordHistory: true });
+      },
+      restoreFocus: () => document.getElementById('pdf-container')?.focus({ preventScroll: true }),
+    });
     readerActions.observe((snapshot) => {
+      // Closing a Document stops its export; switching to another one does not.
+      renditions.documentsChanged(snapshot.documents.map((entry) => entry.filePath));
+      conversionStatus.documentsChanged(snapshot.documents.map((entry) => entry.filePath));
       documentWorkspace?.project(snapshot);
       const hasDocument = snapshot.documents.length > 0;
       if (!hasDocument) {
@@ -1068,6 +1170,8 @@ export async function initializeApplication(modules: ApplicationModules): Promis
         },
       },
       magnifier,
+      markdownExport: modules.markdownConverter ? { start: exportAsMarkdown.start } : null,
+      markdownConversion: modules.markdownConverter ? { start: convertToMarkdown.start } : null,
       find: {
         open: () => readerSidebar?.focusSearch(),
         step: (direction) => readerSidebar?.stepSearch(direction),
@@ -1138,6 +1242,7 @@ export async function initializeApplication(modules: ApplicationModules): Promis
           updated.keybinds.Settings.binds = ['Cmd+,'];
         }
         currentSettings = updated;
+        renditions.automatic.setEnabled(updated.general.convertAutomatically);
         documentWorkspace?.setAnnotationDisplayName(updated.general.annotationDisplayName);
         if (!updated.general.rememberLastFilter && lastFilterSaveTimer !== null) {
           clearTimeout(lastFilterSaveTimer);
@@ -1151,6 +1256,10 @@ export async function initializeApplication(modules: ApplicationModules): Promis
             documents: [],
           };
         }
+      },
+      storedTextCleared: () => {
+        renditions.automatic.storedTextCleared();
+        conversionStatus.storedTextCleared();
       },
       clearReadingHistory: async () => {
         if (!settingsManager || !acceptsReaderWork()) return;

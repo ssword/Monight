@@ -59,6 +59,8 @@ export interface MoonightSettings {
     restorePreviousSession: boolean;
     defaultViewMode: ViewMode;
     annotationDisplayName: AnnotationDisplayName;
+    /** Convert the Document being read to Markdown without being asked (ADR 0007). */
+    convertAutomatically: boolean;
   };
   keybinds: Record<string, KeybindConfig>;
   lastFilter?: FilterSettings;
@@ -89,6 +91,7 @@ const DEFAULT_GENERAL: MoonightSettings['general'] = {
   restorePreviousSession: true,
   defaultViewMode: 'continuous',
   annotationDisplayName: DEFAULT_ANNOTATION_DISPLAY_NAME,
+  convertAutomatically: true,
 };
 
 /** Default settings for a platform; shortcuts differ between macOS and the others. */

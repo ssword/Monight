@@ -53,8 +53,8 @@ jobs:
         include:
           - platform: macos
             os: macos-15
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            build_args: --bundles dmg --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin
+            build_args: --bundles dmg --target aarch64-apple-darwin
           - platform: windows
             os: windows-latest
             rust_targets: ""
@@ -80,6 +80,9 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get install --no-install-recommends --yes rpm
 
+      - name: Fetch the OCR runtime files
+        uses: ./.github/actions/fetch-ocr-runtime
+
       - name: Build and upload bundles to the draft release
         uses: tauri-apps/tauri-action@v1
         env:
@@ -89,6 +92,9 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           uploadUpdaterJson: false
           args: ${{ matrix.build_args }}
+
+      - name: Check that the packaged converter can recognize a scan
+        run: node scripts/check-packaged-converter.mjs ${{ matrix.platform }}
 
   publish-release:
     name: Publish release

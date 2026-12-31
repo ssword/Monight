@@ -20,11 +20,15 @@ fn recovery_draft_root(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())
 }
 
-fn require_main_reader(window: &tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() == "main" {
+pub(crate) fn require_main_reader(window: &tauri::WebviewWindow) -> Result<(), String> {
+    require_main_reader_label(window.label())
+}
+
+pub(crate) fn require_main_reader_label(label: &str) -> Result<(), String> {
+    if label == "main" {
         Ok(())
     } else {
-        Err("Only the main reader can access Recovery Drafts".into())
+        Err("Only the main reader can use this command".into())
     }
 }
 

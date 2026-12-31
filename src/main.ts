@@ -10,6 +10,7 @@ import { createReadingSessionStorage } from './app/reading-session-storage';
 import { createRecentDocumentStorage } from './app/recent-document-storage';
 import { nativeRecoveryDraftAdapter } from './app/recovery-draft-adapter';
 import { createTauriExternalLinkAdapter } from './app/tauri-external-link-adapter';
+import { tauriMarkdownConverter } from './app/tauri-markdown-converter';
 import { createTauriPrintAdapter } from './app/tauri-print-adapter';
 import { initializeApplication } from './application';
 import { createReaderActions } from './reader/reader-actions';
@@ -31,6 +32,7 @@ const createDocumentSurface: DocumentSurfaceProvider = (options) =>
 const startApplication = () =>
   initializeApplication({
     browserPrintAdapter: createTauriPrintAdapter(),
+    markdownConverter: tauriMarkdownConverter,
     pdfSaveAdapter: nativePdfSaveAdapter,
     recoveryDraftAdapter: nativeRecoveryDraftAdapter,
     createDocumentIntakeRuntime,

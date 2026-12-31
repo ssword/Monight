@@ -1,7 +1,20 @@
 import type { ViewMode } from '../lib/document-features';
 import type { PdfLinkTarget } from '../lib/pdf-links';
 import { DEFAULT_APPEARANCE_PRESET, type FilterSettings, PRESETS } from '../scripts/filters';
+import type { AutomaticDocument } from './automatic-conversion';
 import { createDocumentQuery, type DocumentQuery, type DocumentRuntime } from './document-queries';
+import {
+  automaticDocument,
+  convertSavedDocument,
+  exportSavedDocument,
+  type MarkdownExportRequest,
+} from './markdown-actions';
+import type {
+  MarkdownConversionOptions,
+  MarkdownConversionOutcome,
+  MarkdownConverter,
+  MarkdownExportOutcome,
+} from './markdown-rendition';
 import type {
   AnnotationEdit,
   NativePdfSaveAdapter,
@@ -184,6 +197,18 @@ export type ReaderAction =
     }
   | { type: 'activateDocumentTarget'; filePath: string; target: PdfLinkTarget }
   | { type: 'printDocument'; filePath?: string }
+  | ({
+      type: 'exportMarkdown';
+      filePath?: string;
+      /** What was written; not called when the outcome is 'no-op'. */
+      onExported(outcome: MarkdownExportOutcome): void;
+    } & MarkdownExportRequest)
+  | ({
+      type: 'convertMarkdown';
+      filePath?: string;
+      /** What was stored; not called when the outcome is 'no-op'. */
+      onConverted(outcome: MarkdownConversionOutcome): void;
+    } & MarkdownConversionOptions)
   | {
       type: 'rotatePages';
       /** 1-based page numbers whose Page Rotation turns by a quarter turn. */
@@ -238,6 +263,8 @@ export const readerAction = {
 };
 
 export type DispatchReaderAction = (action: ReaderAction) => Promise<void>;
+/** For callers that need to know how the action ended. */
+export type DispatchReaderActionOutcome = (action: ReaderAction) => Promise<ReaderActionOutcome>;
 
 export type ReaderActionOutcome =
   | { status: 'committed'; revision: number }
@@ -277,6 +304,7 @@ interface CreateReaderActionsOptions {
   projection: ReaderProjection;
   externalLinkAdapter?: ExternalLinkAdapter;
   printAdapter?: PrintAdapter;
+  markdownConverter?: MarkdownConverter;
   pdfSaveAdapter?: NativePdfSaveAdapter;
   recoveryDraftAdapter?: RecoveryDraftAdapter;
   reopenDocument?: (filePath: string) => Promise<void>;
@@ -308,6 +336,11 @@ export interface ReaderActions {
     paths: readonly DocumentPathReconciliation[],
   ): Promise<ReaderActionOutcome>;
   query(filePath?: string): DocumentQuery | null;
+  /**
+   * The source automatic conversion works from, for a Document's saved file (default: the
+   * active one). Neither a Query nor an Action: no reader asked for it.
+   */
+  automaticConversionSource(filePath?: string): AutomaticDocument | null;
   isDocumentOpen(filePath: string): boolean;
   snapshot(): ReadingSessionSnapshot;
   observe(observer: (snapshot: ReadingSessionSnapshot) => void): () => void;
@@ -490,6 +523,7 @@ export function createReaderActions({
   projection,
   externalLinkAdapter,
   printAdapter,
+  markdownConverter,
   pdfSaveAdapter,
   recoveryDraftAdapter,
   chooseUnsavedDocument,
@@ -620,6 +654,34 @@ export function createReaderActions({
     isRemovalPending(filePath) ||
     !hasSessionDocument(filePath) ||
     Boolean(options?.isCancelled?.());
+
+  /** A Document's live instance (default: the active one), and whether it still is that. */
+  const liveDocument = (filePath?: string) => {
+    const targetPath = filePath ?? session.snapshot().activeDocumentPath;
+    if (!targetPath) return null;
+    const registered = runtimes.get(targetPath);
+    if (!registered) return null;
+    const capturedGeneration = registered.generation;
+    return {
+      filePath: targetPath,
+      generation: capturedGeneration,
+      runtime: registered.runtime,
+      isCurrent: () =>
+        runtimes.get(targetPath) === registered &&
+        registered.generation === capturedGeneration &&
+        runtimeGenerations.get(targetPath) === capturedGeneration &&
+        hasSessionDocument(targetPath) &&
+        !isRemovalPending(targetPath),
+    };
+  };
+  const markdownTarget = (
+    target: NonNullable<ReturnType<typeof liveDocument>>,
+    options?: ReaderActionOptions,
+  ) => ({
+    runtime: target.runtime,
+    converter: markdownConverter,
+    cancelled: () => !target.isCurrent() || Boolean(options?.isCancelled?.()),
+  });
 
   const runDocumentRuntimeOperation = async <T>(
     filePath: string,
@@ -1387,9 +1449,11 @@ export function createReaderActions({
         let reopened: Uint8Array;
         if (saveAs && destination)
           reopened = await pdfSaveAdapter.writeDestination(destination, bytes, sourceToken);
-        else if (pdfSaveAdapter.writeOriginal)
+        else if (pdfSaveAdapter.writeOriginal) {
           reopened = await pdfSaveAdapter.writeOriginal(sourceToken, bytes);
-        else throw new Error('Original PDF saving is unavailable');
+          // Same token, new file: what was learned about the old one no longer holds.
+          registered.runtime.savedRevision = (registered.runtime.savedRevision ?? 0) + 1;
+        } else throw new Error('Original PDF saving is unavailable');
         if (!saveAs) {
           try {
             if (isCancelled()) throw new Error('Save was superseded after writing the PDF');
@@ -2004,6 +2068,28 @@ export function createReaderActions({
         });
       }
 
+      if (action.type === 'exportMarkdown' || action.type === 'convertMarkdown') {
+        // Outside the Document's lane, unlike printing: converting can take minutes, and the
+        // reader carries on reading meanwhile.
+        const target = liveDocument(action.filePath);
+        if (!target) return { status: 'no-op', revision: revision() };
+        try {
+          const source = markdownTarget(target, options);
+          if (action.type === 'exportMarkdown') {
+            const exported = await exportSavedDocument(source, action);
+            if (!exported) return { status: 'no-op', revision: revision() };
+            action.onExported(exported);
+          } else {
+            const converted = await convertSavedDocument(source, action);
+            if (!converted) return { status: 'no-op', revision: revision() };
+            action.onConverted(converted);
+          }
+          return { status: 'performed', revision: revision() };
+        } catch (error) {
+          return { status: 'failure', error, revision: revision() };
+        }
+      }
+
       if (action.type === 'printDocument') {
         return routeRelativeDocumentAction(
           action.filePath,
@@ -2259,26 +2345,19 @@ export function createReaderActions({
     captureRecoveryDraft,
     canonicalizeDocumentPaths,
     query(filePath) {
-      const targetPath = filePath ?? session.snapshot().activeDocumentPath;
-      if (!targetPath) return null;
-      const registered = runtimes.get(targetPath);
-      if (!registered) return null;
-      const queryGeneration = registered.generation;
+      const target = liveDocument(filePath);
+      if (!target) return null;
       return createDocumentQuery({
-        filePath: targetPath,
-        generation: queryGeneration,
-        runtime: registered.runtime,
-        isCurrent: () => {
-          const current = runtimes.get(targetPath);
-          return (
-            current === registered &&
-            registered.generation === queryGeneration &&
-            runtimeGenerations.get(targetPath) === queryGeneration &&
-            hasSessionDocument(targetPath) &&
-            !isRemovalPending(targetPath)
-          );
-        },
+        filePath: target.filePath,
+        generation: target.generation,
+        runtime: target.runtime,
+        markdownConverter,
+        isCurrent: target.isCurrent,
       });
+    },
+    automaticConversionSource(filePath) {
+      const target = liveDocument(filePath);
+      return target && automaticDocument(target.filePath, markdownTarget(target));
     },
     isDocumentOpen(filePath) {
       return hasSessionDocument(filePath) && runtimes.has(filePath) && !isRemovalPending(filePath);

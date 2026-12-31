@@ -12,6 +12,18 @@ _Avoid_: Tab, viewer
 The PDF-authored pages, text, outline, metadata, and link targets of a Document. It excludes Annotations and transient rendering details.
 _Avoid_: PDF.js document, document feature
 
+**Text Layer**:
+The text a PDF itself carries for a page. It is part of Document Content; a scanned page may have none, or an unreliable one.
+_Avoid_: Embedded text, native text, selectable text
+
+**Recognized Text**:
+Text Monight derives from the image of a page. It is Monight's reading of the page and may contain errors, so it is never part of Document Content.
+_Avoid_: OCR layer, OCR content, scanned text
+
+**Markdown Rendition**:
+Monight's Markdown version of a Document, derived page by page from each page's Text Layer or Recognized Text. It is derived from the Document and never changes it.
+_Avoid_: Converted text, extracted text, export
+
 **Document Query**:
 A read-only request for information derived from a Document, such as search results, outline entries, thumbnails, metadata, or Annotation snapshots. It never changes settled state.
 _Avoid_: Viewer lookup, document action

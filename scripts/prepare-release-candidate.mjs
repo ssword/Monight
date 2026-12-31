@@ -19,7 +19,7 @@ const targetRoot = join(
   projectRoot,
   'src-tauri',
   'target',
-  platform === 'macos' ? 'universal-apple-darwin' : '',
+  platform === 'macos' ? 'aarch64-apple-darwin' : '',
   'release',
   'bundle',
 );

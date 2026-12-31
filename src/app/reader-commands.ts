@@ -33,6 +33,7 @@ import {
 import type { KeybindConfig } from '../scripts/keybind-defaults';
 import type { ChromePreferences, ChromePreferencesAuthority } from './chrome-preferences';
 import type { ActiveMarkupState, DocumentSelectedAnnotation } from './document-workspace';
+import type { ConversionStatus } from './markdown-conversion-status';
 import { isEditableMarkup, VERIFIED_MARKUP_TOOLS, type VerifiedMarkupTool } from './markup-tools';
 import type { ItemStepping, SidebarChoice, StepDirection } from './reader-sidebar';
 import { tabBarShown } from './tab-bar';
@@ -101,6 +102,10 @@ export interface ReaderCommandContext {
   readonly bookmarks: { toggleCurrentPage(): void } | null;
   /** The magnifier loupe (transient chrome state); null before the reader mounts. */
   readonly magnifier: { toggle(): void } | null;
+  /** File ▸ Export as Markdown…: asks where to save, then exports the active Document. */
+  readonly markdownExport: { start(): Promise<void> } | null;
+  /** Tools ▸ Convert All Pages to Markdown: converts and stores what remains. */
+  readonly markdownConversion: { start(): Promise<void> } | null;
   /**
    * Edit ▸ Find: opens the find bar, or steps through the search results
    * (wrapping around, each jump recorded in Navigation History); with no
@@ -153,6 +158,10 @@ export interface ReaderCommandStateInput {
   readonly magnifierVisible: boolean;
   /** Whether the active Document has selected text. */
   readonly textSelected: boolean;
+  /** Whether Markdown conversion work (an export) is running: only one runs at a time. */
+  readonly renditionBusy?: boolean;
+  /** Whether the active Document has pages left to convert; unknown when absent. */
+  readonly markdownConversion?: ConversionStatus;
   /**
    * The effective keybinds; each command's menu item shows its shortcut as
    * its accelerator. Absent: accelerators are left as they are.
@@ -275,6 +284,31 @@ const stepItemCommand = <Id extends 'go.previous-item' | 'go.next-item'>(
 });
 
 const staticCommands = [
+  {
+    // Allowed on every Document that opens: the saved file is converted, never edited, so
+    // signed and read-only Documents export. Copy-restricted ones explain why when run.
+    id: 'file.export-markdown',
+    run: (context) => context.markdownExport?.start(),
+    state: (input) => ({ enabled: hasDocument(input) && !input.renditionBusy }),
+  },
+  {
+    // Offered while unknown: running it then says why it can't, or that nothing is left.
+    id: 'tools.convert-markdown',
+    run: (context) => context.markdownConversion?.start(),
+    state: (input) => {
+      const conversion = input.markdownConversion ?? { status: 'unknown' };
+      return {
+        enabled:
+          hasDocument(input) &&
+          !input.renditionBusy &&
+          ['unknown', 'remaining', 'retry'].includes(conversion.status),
+        text:
+          conversion.status === 'retry'
+            ? `Retry ${conversion.pages} Unconverted ${conversion.pages === 1 ? 'Page' : 'Pages'}`
+            : 'Convert All Pages to Markdown',
+      };
+    },
+  },
   historyCommand('edit.undo', 'undo'),
   historyCommand('edit.redo', 'redo'),
   {

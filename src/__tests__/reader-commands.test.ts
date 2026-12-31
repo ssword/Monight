@@ -72,6 +72,16 @@ function fakeContext(overrides: Partial<ReaderCommandContext> = {}) {
       return true;
     },
     magnifier: { toggle: () => calls.push('magnifier') },
+    markdownConversion: {
+      start: async () => {
+        calls.push('markdown-convert');
+      },
+    },
+    markdownExport: {
+      start: async () => {
+        calls.push('markdown-export');
+      },
+    },
     find: {
       open: () => calls.push('find:open'),
       step: (direction) => calls.push(`find:${direction}`),
@@ -119,6 +129,86 @@ describe('Reader Commands', () => {
     expect(await runReaderCommand('tools.magnifier', context)).toBe(true);
     expect(calls).toEqual(['magnifier']);
     expect(dispatched).toEqual([]);
+  });
+
+  it('File ▸ Export as Markdown… starts the export of the active Document', async () => {
+    const { context, calls, dispatched } = fakeContext();
+    expect(await runReaderCommand('file.export-markdown', context)).toBe(true);
+    expect(calls).toEqual(['markdown-export']);
+    expect(dispatched).toEqual([]);
+  });
+
+  it('Export as Markdown… is disabled without a Document and has no default shortcut', async () => {
+    const { defaultKeybinds } = await import('../scripts/keybind-defaults');
+    const stateOf = (overrides: Partial<ReaderCommandStateInput>) =>
+      readerCommandStates(input(overrides)).find(({ id }) => id === 'file.export-markdown');
+
+    expect(stateOf({})?.enabled).toBe(true);
+    expect(stateOf({ renditionBusy: true })?.enabled).toBe(false);
+    expect(stateOf({ activeDocument: null, documentCount: 0 })?.enabled).toBe(false);
+    for (const platform of ['mac', 'other'] as const) {
+      const keybinds = defaultKeybinds(platform);
+      expect(keybinds.ExportMarkdown).toMatchObject({
+        action: 'readerCommand',
+        data: 'file.export-markdown',
+        binds: [],
+      });
+      expect(stateOf({ keybinds })?.accelerator).toBeNull();
+    }
+  });
+
+  it('Tools ▸ Convert All Pages to Markdown starts the conversion', async () => {
+    const { context, calls } = fakeContext();
+    expect(await runReaderCommand('tools.convert-markdown', context)).toBe(true);
+    expect(calls).toEqual(['markdown-convert']);
+  });
+
+  it('Convert All Pages is enabled only when there may be something to convert', () => {
+    const stateOf = (overrides: Partial<ReaderCommandStateInput>) =>
+      readerCommandStates(input(overrides)).find(({ id }) => id === 'tools.convert-markdown');
+    const named = 'Convert All Pages to Markdown';
+    // Before the answer is in, the command is offered: running it says why if it can't.
+    expect(stateOf({})).toMatchObject({ enabled: true, text: named });
+    expect(stateOf({ markdownConversion: { status: 'unknown' } })?.enabled).toBe(true);
+    expect(stateOf({ markdownConversion: { status: 'remaining' } })?.enabled).toBe(true);
+    for (const status of ['complete', 'copyProhibited', 'passwordRequired'] as const) {
+      expect(stateOf({ markdownConversion: { status } })?.enabled).toBe(false);
+    }
+    expect(stateOf({ renditionBusy: true })?.enabled).toBe(false);
+    expect(stateOf({ activeDocument: null })?.enabled).toBe(false);
+    expect(stateOf({ markdownConversion: { status: 'retry', pages: 2 } })).toMatchObject({
+      enabled: true,
+      text: 'Retry 2 Unconverted Pages',
+    });
+    expect(stateOf({ markdownConversion: { status: 'retry', pages: 1 } })?.text).toBe(
+      'Retry 1 Unconverted Page',
+    );
+  });
+
+  it('Convert All Pages can be given a shortcut and has none by default', async () => {
+    const { defaultKeybinds } = await import('../scripts/keybind-defaults');
+    for (const platform of ['mac', 'other'] as const) {
+      expect(defaultKeybinds(platform).ConvertMarkdown).toMatchObject({
+        displayName: 'Convert All Pages to Markdown',
+        data: 'tools.convert-markdown',
+        binds: [],
+      });
+    }
+  });
+
+  it('Export as Markdown… shows the shortcut the reader assigns in Settings', async () => {
+    const { defaultKeybinds } = await import('../scripts/keybind-defaults');
+    const keybinds = {
+      ...defaultKeybinds('mac'),
+      ExportMarkdown: {
+        ...defaultKeybinds('mac').ExportMarkdown,
+        binds: ['Cmd+Shift+E'],
+      },
+    };
+    const state = readerCommandStates(input({ keybinds })).find(
+      ({ id }) => id === 'file.export-markdown',
+    );
+    expect(state?.accelerator).toBe('Cmd+Shift+E');
   });
 
   it('Window ▸ Show Previous and Next Tab switch the active Document in tab order', async () => {
@@ -331,6 +421,7 @@ const input = (overrides: Partial<ReaderCommandStateInput> = {}): ReaderCommandS
   currentPageBookmarked: false,
   magnifierVisible: false,
   textSelected: false,
+  renditionBusy: false,
   itemStepping: { previous: true, next: true },
   ...overrides,
 });
@@ -709,7 +800,7 @@ describe('native menu ids', () => {
     const menuSource = readFileSync('src-tauri/src/menu.rs', 'utf8');
     const definitions = menuSource.slice(0, menuSource.indexOf('#[cfg(test)]'));
     const rustIds = [
-      ...definitions.matchAll(/"((?:edit|view|go|tools|window)\.[A-Za-z.-]+)"/g),
+      ...definitions.matchAll(/"((?:file|edit|view|go|tools|window)\.[A-Za-z.-]+)"/g),
     ].map(([, id]) => id);
 
     const listed = readerMenuSubmenus();
